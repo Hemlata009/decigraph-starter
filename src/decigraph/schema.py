@@ -1,0 +1,169 @@
+"""Canonical DeciGraph decision schema (v1.1).
+
+Decision records are nodes. Relationships are stored separately as edge records
+under ``.decisions/graph/edges``.
+"""
+from __future__ import annotations
+
+import re
+import uuid
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Annotated, Self
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+SCHEMA_VERSION = "1.1"
+DECISION_ID_PATTERN = re.compile(r"^dec_[0-9a-f]{32}$")
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        validate_assignment=True,
+        str_strip_whitespace=True,
+        use_enum_values=True,
+    )
+
+
+class DecisionStatus(str, Enum):
+    PROPOSED = "proposed"
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    DEPRECATED = "deprecated"
+    SUPERSEDED = "superseded"
+
+
+class ImplementationStatus(str, Enum):
+    NOT_STARTED = "not_started"
+    IN_PROGRESS = "in_progress"
+    IMPLEMENTED = "implemented"
+    BLOCKED = "blocked"
+
+
+class SourceKind(str, Enum):
+    MANUAL = "manual"
+    CODING_CONVERSATION = "coding_conversation"
+    AGENT_SESSION = "agent_session"
+    PULL_REQUEST = "pull_request"
+    COMMIT = "commit"
+    ISSUE = "issue"
+    DOCUMENT = "document"
+
+
+class Alternative(StrictModel):
+    name: Annotated[str, Field(min_length=1, max_length=160)]
+    description: str = ""
+    rejected_reason: str = ""
+
+
+class Scope(StrictModel):
+    repository: str | None = None
+    components: list[str] = Field(default_factory=list)
+    paths: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+
+    @field_validator("components", "paths", "tags")
+    @classmethod
+    def clean_unique_strings(cls, values: list[str]) -> list[str]:
+        cleaned = [value.strip() for value in values if value and value.strip()]
+        return list(dict.fromkeys(cleaned))
+
+
+class SourceReference(StrictModel):
+    kind: SourceKind
+    external_id: str | None = None
+    title: str | None = None
+    url: str | None = None
+    excerpt: str | None = None
+
+
+class Implementation(StrictModel):
+    status: ImplementationStatus = ImplementationStatus.NOT_STARTED
+    pull_requests: list[str] = Field(default_factory=list)
+    commits: list[str] = Field(default_factory=list)
+    notes: str = ""
+
+    @field_validator("pull_requests", "commits")
+    @classmethod
+    def clean_unique_references(cls, values: list[str]) -> list[str]:
+        cleaned = [value.strip() for value in values if value and value.strip()]
+        return list(dict.fromkeys(cleaned))
+
+
+class Decision(StrictModel):
+    schema_version: str = SCHEMA_VERSION
+    id: str = Field(default_factory=lambda: f"dec_{uuid.uuid4().hex}")
+    revision: int = Field(default=1, ge=1)
+    title: Annotated[str, Field(min_length=3, max_length=240)]
+    status: DecisionStatus = DecisionStatus.PROPOSED
+    summary: Annotated[str, Field(min_length=1, max_length=2_000)]
+    context: str = ""
+    rationale: str = ""
+    alternatives: list[Alternative] = Field(default_factory=list)
+    consequences: list[str] = Field(default_factory=list)
+    scope: Scope = Field(default_factory=Scope)
+    proposed_by: str | None = None
+    decided_by: str | None = None
+    decided_at: datetime | None = None
+    sources: list[SourceReference] = Field(default_factory=list)
+    implementation: Implementation = Field(default_factory=Implementation)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+    @field_validator("id")
+    @classmethod
+    def validate_id(cls, value: str) -> str:
+        if not DECISION_ID_PATTERN.fullmatch(value):
+            raise ValueError("id must match dec_<32 lowercase hexadecimal characters>")
+        return value
+
+    @field_validator("schema_version")
+    @classmethod
+    def validate_schema_version(cls, value: str) -> str:
+        if value != SCHEMA_VERSION:
+            raise ValueError(f"unsupported schema_version {value!r}; expected {SCHEMA_VERSION!r}")
+        return value
+
+    @field_validator("decided_at", "created_at", "updated_at")
+    @classmethod
+    def require_timezone_aware(cls, value: datetime | None) -> datetime | None:
+        if value is not None and value.tzinfo is None:
+            raise ValueError("timestamps must include a timezone")
+        return value
+
+    @field_validator("consequences")
+    @classmethod
+    def clean_consequences(cls, values: list[str]) -> list[str]:
+        return [value.strip() for value in values if value and value.strip()]
+
+    @model_validator(mode="after")
+    def validate_decision_state(self) -> Self:
+        if self.status in (DecisionStatus.ACCEPTED, DecisionStatus.REJECTED):
+            if not self.decided_by:
+                raise ValueError(f"decided_by is required when status is {self.status}")
+            if self.decided_at is None:
+                raise ValueError(f"decided_at is required when status is {self.status}")
+        if self.updated_at < self.created_at:
+            raise ValueError("updated_at cannot be earlier than created_at")
+        return self
+
+    def to_frontmatter(self) -> dict:
+        return self.model_dump(mode="json")
+
+
+class DecisionQuery(StrictModel):
+    statuses: set[DecisionStatus] | None = None
+    tags: list[str] = Field(default_factory=list)
+    component: str | None = None
+    path: str | None = None
+    limit: int = Field(default=100, ge=1, le=1_000)
+
+    @field_validator("tags")
+    @classmethod
+    def normalize_tags(cls, values: list[str]) -> list[str]:
+        return list(dict.fromkeys(value.strip() for value in values if value.strip()))

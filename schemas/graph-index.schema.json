@@ -1,0 +1,80 @@
+{
+  "$defs": {
+    "GraphAdjacency": {
+      "additionalProperties": false,
+      "properties": {
+        "by_relation": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "By Relation",
+          "type": "object"
+        },
+        "incoming": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Incoming",
+          "type": "object"
+        },
+        "outgoing": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Outgoing",
+          "type": "object"
+        }
+      },
+      "title": "GraphAdjacency",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "adjacency": {
+      "$ref": "#/$defs/GraphAdjacency"
+    },
+    "edges": {
+      "additionalProperties": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Edges",
+      "type": "object"
+    },
+    "generated_at": {
+      "format": "date-time",
+      "title": "Generated At",
+      "type": "string"
+    },
+    "nodes": {
+      "additionalProperties": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Nodes",
+      "type": "object"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "nodes",
+    "edges",
+    "adjacency"
+  ],
+  "title": "GraphIndex",
+  "type": "object"
+}

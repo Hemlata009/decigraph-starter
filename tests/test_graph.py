@@ -1,0 +1,100 @@
+from datetime import datetime, timezone
+from decigraph.graph import Edge, GraphBuilder, GraphValidator, JSONEdgeRepository, MergeAnalyzer, RelationType
+from decigraph.repositories.filesystem import MarkdownDecisionRepository
+from decigraph.schema import DecisionStatus
+from conftest import decision
+
+def setup_graph(tmp_path):
+    decisions = MarkdownDecisionRepository(tmp_path)
+    edges = JSONEdgeRepository(tmp_path)
+    return decisions, edges
+
+def test_builder_creates_incoming_outgoing_and_relation_indexes(tmp_path, make_decision):
+    decisions, edges = setup_graph(tmp_path)
+    a = decisions.create(make_decision("Payment processing"))
+    b = decisions.create(make_decision("Authentication"))
+    edge = edges.create(Edge.create(a.id, "depends_on", b.id))
+    graph = GraphBuilder(tmp_path, decisions, edges).build()
+    assert graph.adjacency.outgoing[a.id] == [edge.edge_id]
+    assert graph.adjacency.incoming[b.id] == [edge.edge_id]
+    assert graph.adjacency.by_relation["depends_on"] == [edge.edge_id]
+    assert (tmp_path / ".decisions/graph/index/graph.json").exists()
+
+def test_undirected_edge_is_traversable_from_both_nodes(tmp_path, make_decision):
+    decisions, edges = setup_graph(tmp_path)
+    a = decisions.create(make_decision("Decision A"))
+    b = decisions.create(make_decision("Decision B"))
+    edge = edges.create(Edge.create(a.id, "conflicts_with", b.id))
+    graph = GraphBuilder(tmp_path, decisions, edges).build(write=False)
+    assert edge.edge_id in graph.adjacency.outgoing[a.id]
+    assert edge.edge_id in graph.adjacency.outgoing[b.id]
+    assert edge.edge_id in graph.adjacency.incoming[a.id]
+    assert edge.edge_id in graph.adjacency.incoming[b.id]
+
+def test_dangling_edge_is_structural_error(make_decision):
+    a = make_decision("Decision A")
+    missing = "dec_" + "f" * 32
+    edge = Edge.create(a.id, "depends_on", missing)
+    report = GraphValidator().validate([a], [edge])
+    assert not report.is_valid
+    assert any(issue.code == "dangling_edge" for issue in report.errors)
+
+def test_dependency_cycle_is_rejected(make_decision):
+    a, b, c = [make_decision(f"Decision {x}") for x in "ABC"]
+    edges = [Edge.create(a.id, "depends_on", b.id), Edge.create(b.id, "depends_on", c.id), Edge.create(c.id, "depends_on", a.id)]
+    report = GraphValidator().validate([a, b, c], edges)
+    issue = next(issue for issue in report.errors if issue.code == "depends_on_cycle")
+    assert issue.cycle_path[0] == issue.cycle_path[-1]
+    assert set(issue.cycle_path[:-1]) == {a.id, b.id, c.id}
+
+def test_supersedes_cycle_is_rejected(make_decision):
+    a, b = [make_decision(f"Decision {x}") for x in "AB"]
+    edges = [Edge.create(a.id, "supersedes", b.id), Edge.create(b.id, "supersedes", a.id)]
+    report = GraphValidator().validate([a, b], edges)
+    assert any(issue.code == "supersedes_cycle" for issue in report.errors)
+
+def test_conflict_triangle_cycle_is_allowed(make_decision):
+    a, b, c = [make_decision(f"Decision {x}") for x in "ABC"]
+    edges = [Edge.create(a.id, "conflicts_with", b.id), Edge.create(b.id, "conflicts_with", c.id), Edge.create(c.id, "conflicts_with", a.id)]
+    report = GraphValidator().validate([a, b, c], edges)
+    assert report.is_valid
+
+def test_related_to_triangle_cycle_is_allowed(make_decision):
+    a, b, c = [make_decision(f"Decision {x}") for x in "ABC"]
+    edges = [Edge.create(a.id, "related_to", b.id), Edge.create(b.id, "related_to", c.id), Edge.create(c.id, "related_to", a.id)]
+    assert GraphValidator().validate([a, b, c], edges).is_valid
+
+def test_candidate_edge_cycle_check_returns_path(make_decision):
+    a, b, c = [make_decision(f"Decision {x}") for x in "ABC"]
+    existing = [Edge.create(a.id, "depends_on", b.id), Edge.create(b.id, "depends_on", c.id)]
+    cycle = GraphValidator().would_create_cycle(existing, Edge.create(c.id, "depends_on", a.id))
+    assert cycle == [c.id, a.id, b.id, c.id]
+
+def test_two_branch_edges_can_form_cycle_after_merge(make_decision):
+    a, b, c = [make_decision(f"Decision {x}") for x in "ABC"]
+    branch_a = [Edge.create(a.id, "depends_on", b.id)]
+    branch_b = [Edge.create(b.id, "depends_on", c.id), Edge.create(c.id, "depends_on", a.id)]
+    assert GraphValidator().validate([a, b, c], branch_a).is_valid
+    assert GraphValidator().validate([a, b, c], branch_b).is_valid
+    merged = GraphValidator().validate([a, b, c], branch_a + branch_b)
+    assert not merged.is_valid
+    assert any(issue.code == "depends_on_cycle" for issue in merged.errors)
+
+def test_superseded_status_requires_supersedes_edge(make_decision):
+    old = make_decision("Old decision", status=DecisionStatus.SUPERSEDED)
+    report = GraphValidator().validate([old], [])
+    assert any(issue.code == "missing_superseding_edge" for issue in report.errors)
+
+def test_merge_analyzer_flags_accepted_explicit_conflict(make_decision):
+    a = make_decision("PostgreSQL", status=DecisionStatus.ACCEPTED, components=["payments"])
+    b = make_decision("MongoDB", status=DecisionStatus.ACCEPTED, components=["payments"])
+    edge = Edge.create(a.id, "conflicts_with", b.id)
+    result = MergeAnalyzer().analyze([a, b], [edge])
+    assert any(issue.code == "accepted_decisions_conflict" for issue in result.findings)
+
+def test_merge_analyzer_flags_scope_overlap_but_keeps_it_as_warning(make_decision):
+    a = make_decision("Decision A", status=DecisionStatus.ACCEPTED, paths=["src/payments"])
+    b = make_decision("Decision B", status=DecisionStatus.ACCEPTED, paths=["src/payments/api.py"])
+    result = MergeAnalyzer().analyze([a, b], [])
+    assert result.is_valid
+    assert any(issue.code == "accepted_scope_overlap" for issue in result.findings)

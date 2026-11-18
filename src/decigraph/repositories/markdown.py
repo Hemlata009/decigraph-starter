@@ -1,0 +1,82 @@
+"""Markdown + YAML-frontmatter codec for Decision records."""
+
+from __future__ import annotations
+
+from decigraph.schema import Decision
+
+import yaml
+
+
+_FRONTMATTER = "---"
+
+
+def render_markdown(decision: Decision) -> str:
+    """Render a decision record. YAML frontmatter is the canonical data source."""
+    frontmatter = yaml.safe_dump(
+        decision.to_frontmatter(),
+        allow_unicode=True,
+        sort_keys=False,
+        default_flow_style=False,
+        width=100,
+    ).rstrip()
+
+    lines = [
+        _FRONTMATTER,
+        frontmatter,
+        _FRONTMATTER,
+        "",
+        f"# {decision.title}",
+        "",
+        f"**Status:** `{decision.status}`  ",
+        f"**Decision ID:** `{decision.id}`  ",
+        f"**Revision:** `{decision.revision}`",
+        "",
+        "## Summary",
+        "",
+        decision.summary,
+        "",
+        "## Context",
+        "",
+        decision.context or "_No context recorded._",
+        "",
+        "## Rationale",
+        "",
+        decision.rationale or "_No rationale recorded._",
+        "",
+        "## Alternatives considered",
+        "",
+    ]
+    if decision.alternatives:
+        for alternative in decision.alternatives:
+            lines.extend([f"### {alternative.name}", "", alternative.description or "_No description._"])
+            if alternative.rejected_reason:
+                lines.extend(["", f"**Why not selected:** {alternative.rejected_reason}"])
+            lines.append("")
+    else:
+        lines.extend(["_No alternatives recorded._", ""])
+
+    lines.extend(["## Consequences", ""])
+    if decision.consequences:
+        lines.extend(f"- {consequence}" for consequence in decision.consequences)
+    else:
+        lines.append("_No consequences recorded._")
+    lines.extend(["", "## Scope", ""])
+    lines.append(f"- Components: {', '.join(decision.scope.components) or '—'}")
+    lines.append(f"- Paths: {', '.join(decision.scope.paths) or '—'}")
+    lines.append(f"- Tags: {', '.join(decision.scope.tags) or '—'}")
+    lines.extend(["", "---", "_Generated from the YAML frontmatter. Edit frontmatter fields to change the record._", ""])
+    return "\n".join(lines)
+
+
+def parse_markdown(content: str) -> Decision:
+    """Parse the canonical YAML frontmatter; rendered Markdown is informational."""
+    if not content.startswith(f"{_FRONTMATTER}\n"):
+        raise ValueError("missing YAML frontmatter opening delimiter")
+    _, remainder = content.split("\n", 1)
+    if f"\n{_FRONTMATTER}\n" not in remainder:
+        raise ValueError("missing YAML frontmatter closing delimiter")
+    yaml_text, _body = remainder.split(f"\n{_FRONTMATTER}\n", 1)
+    payload = yaml.safe_load(yaml_text)
+    if not isinstance(payload, dict):
+        raise ValueError("YAML frontmatter must contain a mapping")
+    return Decision.model_validate(payload)
