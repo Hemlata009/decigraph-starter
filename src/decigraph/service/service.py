@@ -7,7 +7,10 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from decigraph.graph.builder import GraphBuilder
+from pydantic import ValidationError
+
 from decigraph.graph.models import Edge
+from decigraph.graph.relationships import RelationType
 from decigraph.graph.repository import JSONEdgeRepository, serialize_edge
 from decigraph.graph.validation import GraphValidator, ValidationIssue
 from decigraph.repositories.errors import DecisionAlreadyExists, RepositoryError, RevisionConflict
@@ -100,6 +103,69 @@ class DecisionService:
             return {"approval": {"mode": "agent", "confirmed_by": actor.label(), "confirmed_at": now}}
         return self._change_decision("confirm", decision_id, actor, None, changes, "")
 
+    def supersede(self, old_id: str, new: Decision, *, actor: Actor, note: str = "") -> ActionResult:
+        """Replace an accepted decision with a new one.
+
+        The new decision, the ``supersedes`` edge and the old decision's status change
+        are written together or not at all. Returns ``decisions == [new, old]``.
+        """
+        with self._lock:
+            before = self._begin("supersede", actor)
+            old = self._require(before[0], old_id)
+            self._require_status("supersede", old, {"accepted"})
+            if any(existing.id == new.id for existing in before[0]):
+                raise DecisionAlreadyExists(f"Decision {new.id} already exists")
+            now = self._clock()
+            replacement = Decision.model_validate({
+                **new.model_dump(mode="python"),
+                "schema_version": SCHEMA_VERSION, "revision": 1, "status": "accepted",
+                "proposed_by": actor.label(), "decided_by": actor.label(), "decided_at": now,
+                "approval": {"mode": actor.kind}, "created_at": now, "updated_at": now,
+            })
+            edge = Edge(source_id=replacement.id, relation=RelationType.SUPERSEDES, target_id=old.id,
+                        note=note, created_by=actor.label(), created_at=now)
+            self._refuse_cycle(before[1], edge)
+            retired = self._revise(old, now, status="superseded")
+            return self._apply("supersede", actor, now, before=before,
+                               put_decisions=[replacement, retired], put_edges=[edge], note=note)
+
+    # -------------------------------------------------------------- relationships
+
+    def link(self, source_id: str, relation: RelationType | str, target_id: str, *, actor: Actor,
+             note: str = "") -> ActionResult:
+        """Relate two existing decisions. Linking an already-linked pair changes nothing."""
+        with self._lock:
+            before = self._begin("link", actor)
+            relation = self._linkable_relation(relation)
+            source = self._require(before[0], source_id)
+            target = self._require(before[0], target_id)
+            if source.id == target.id:
+                raise InvalidAction("A decision cannot be linked to itself")
+            now = self._clock()
+            edge = Edge(source_id=source.id, relation=relation, target_id=target.id,
+                        note=note, created_by=actor.label(), created_at=now)
+            existing = next((item for item in before[1] if item.edge_id == edge.edge_id), None)
+            if existing is not None:
+                return ActionResult(action="link", decisions=[], edges=[existing], removed_edges=[],
+                                    event=None, warnings=[])
+            self._refuse_cycle(before[1], edge)
+            return self._apply("link", actor, now, before=before, put_edges=[edge], note=note)
+
+    def unlink(self, source_id: str, relation: RelationType | str, target_id: str, *,
+               actor: Actor) -> ActionResult:
+        """Remove a relationship. Only the edge has to exist, so dangling edges can be cleaned up."""
+        with self._lock:
+            before = self._begin("unlink", actor)
+            relation = self._linkable_relation(relation)
+            try:
+                edge_id = Edge.create(source_id, relation, target_id).edge_id
+            except ValidationError:
+                edge_id = None
+            edge = next((item for item in before[1] if item.edge_id == edge_id), None)
+            if edge is None:
+                raise NotFound(f"No {relation.value} relationship between {source_id!r} and {target_id!r}")
+            return self._apply("unlink", actor, self._clock(), before=before, remove_edges=[edge])
+
     # ---------------------------------------------------------------------- reads
 
     def get(self, decision_id: str) -> Decision:
@@ -177,6 +243,28 @@ class DecisionService:
             raise InvalidAction(
                 f"Cannot {action} decision {decision.id}: it is {decision.status} "
                 f"(allowed from: {', '.join(sorted(allowed))})")
+
+    @staticmethod
+    def _linkable_relation(relation: RelationType | str) -> RelationType:
+        try:
+            relation = relation if isinstance(relation, RelationType) else RelationType(relation)
+        except ValueError:
+            known = ", ".join(item.value for item in RelationType if item is not RelationType.SUPERSEDES)
+            raise InvalidAction(f"Unknown relationship type {relation!r}; use one of: {known}") from None
+        if relation is RelationType.SUPERSEDES:
+            # The edge and the old decision's status must change together.
+            raise InvalidAction("supersedes relationships are managed only through supersede()")
+        return relation
+
+    def _refuse_cycle(self, edges: list[Edge], candidate: Edge) -> None:
+        """Explicit check: the before/after diff alone can miss a second cycle in one relation."""
+        path = self._validator.would_create_cycle(edges, candidate)
+        if path:
+            relation = candidate.relation.value
+            message = f"This would create a cycle in the {relation} graph: " + " -> ".join(path)
+            raise GraphRuleViolation(message, [ValidationIssue(
+                code=f"{relation}_cycle", severity="error", message=message,
+                decision_ids=tuple(path[:-1]), edge_id=candidate.edge_id, cycle_path=tuple(path))])
 
     @staticmethod
     def _require_reason(action: str, reason: str) -> None:
