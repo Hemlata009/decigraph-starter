@@ -6,3 +6,4 @@ __pycache__/
 htmlcov/
 .decisions/graph/index/graph.json
 .env
+*.egg-info/
