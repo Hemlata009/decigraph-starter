@@ -67,6 +67,12 @@ class GraphValidator:
             if (decision.status.value if hasattr(decision.status, "value") else str(decision.status)) == "superseded" and decision.id not in incoming_supersedes:
                 report.issues.append(ValidationIssue("missing_superseding_edge", "error", f"Decision {decision.id} is marked superseded but has no incoming supersedes edge", (decision.id,)))
 
+        # Agent-accepted decisions stay flagged until a human confirms them.
+        for decision in decisions:
+            approval = decision.approval
+            if decision.status == "accepted" and approval is not None and approval.mode == "agent" and approval.confirmed_by is None:
+                report.issues.append(ValidationIssue("unconfirmed_agent_decision", "warning", f"Decision {decision.id} was accepted by an agent and has not been confirmed by a human", (decision.id,)))
+
         # Run cycle checks separately for each relationship type whose registry
         # explicitly requires a DAG. Historical and dependency graphs are distinct.
         for relation, spec in RELATIONSHIP_REGISTRY.items():

@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from decigraph.graph import Edge, GraphBuilder, GraphValidator, JSONEdgeRepository, MergeAnalyzer, RelationType
 from decigraph.repositories.filesystem import MarkdownDecisionRepository
-from decigraph.schema import DecisionStatus
+from decigraph.schema import Decision, DecisionStatus
 from conftest import decision
 
 def setup_graph(tmp_path):
@@ -98,3 +98,13 @@ def test_merge_analyzer_flags_scope_overlap_but_keeps_it_as_warning(make_decisio
     result = MergeAnalyzer().analyze([a, b], [])
     assert result.is_valid
     assert any(issue.code == "accepted_scope_overlap" for issue in result.findings)
+
+def test_unconfirmed_agent_decision_is_a_warning(make_decision):
+    now = datetime.now(timezone.utc)
+    base = make_decision("Agent choice", status=DecisionStatus.ACCEPTED).model_dump(mode="python")
+    agent = Decision.model_validate({**base, "approval": {"mode": "agent"}})
+    report = GraphValidator().validate([agent], [])
+    assert report.is_valid
+    assert [i.code for i in report.warnings] == ["unconfirmed_agent_decision"]
+    confirmed = Decision.model_validate({**base, "approval": {"mode": "agent", "confirmed_by": "human:divyam", "confirmed_at": now}})
+    assert GraphValidator().validate([confirmed], []).warnings == []

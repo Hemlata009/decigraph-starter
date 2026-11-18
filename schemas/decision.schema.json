@@ -26,6 +26,53 @@
       "title": "Alternative",
       "type": "object"
     },
+    "Approval": {
+      "additionalProperties": false,
+      "description": "Who accepted or rejected a decision, and whether a human has confirmed an agent's call.",
+      "properties": {
+        "confirmed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confirmed At"
+        },
+        "confirmed_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confirmed By"
+        },
+        "mode": {
+          "$ref": "#/$defs/ApprovalMode"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "title": "Approval",
+      "type": "object"
+    },
+    "ApprovalMode": {
+      "enum": [
+        "human",
+        "agent"
+      ],
+      "title": "ApprovalMode",
+      "type": "string"
+    },
     "DecisionStatus": {
       "enum": [
         "proposed",
@@ -201,6 +248,17 @@
       "title": "Alternatives",
       "type": "array"
     },
+    "approval": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Approval"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "consequences": {
       "items": {
         "type": "string"
@@ -274,7 +332,7 @@
       "type": "integer"
     },
     "schema_version": {
-      "default": "1.1",
+      "default": "1.2",
       "title": "Schema Version",
       "type": "string"
     },

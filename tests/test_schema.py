@@ -1,16 +1,35 @@
 from datetime import datetime, timezone
 import pytest
 from pydantic import ValidationError
-from decigraph.schema import Decision, DecisionStatus, SCHEMA_VERSION
+from decigraph.schema import Approval, Decision, DecisionStatus, SCHEMA_VERSION
 from conftest import decision
 
 def test_decision_has_stable_decigraph_id():
     item = decision("Use PostgreSQL")
     assert item.id.startswith("dec_") and len(item.id) == 36
 
-def test_decision_schema_v11():
-    assert decision("A valid title").schema_version == "1.1"
-    assert SCHEMA_VERSION == "1.1"
+def test_decision_schema_v12():
+    assert decision("A valid title").schema_version == "1.2"
+    assert SCHEMA_VERSION == "1.2"
+
+def test_schema_11_payload_loads_and_is_upgraded():
+    item = Decision.model_validate({"schema_version": "1.1", "title": "Old record", "summary": "S"})
+    assert item.schema_version == "1.2" and item.approval is None
+
+def test_schema_10_payload_is_rejected():
+    with pytest.raises(ValidationError):
+        Decision.model_validate({"schema_version": "1.0", "title": "Old record", "summary": "S"})
+
+def test_agent_approval_confirmation_fields_go_together():
+    now = datetime.now(timezone.utc)
+    Approval(mode="agent")
+    Approval(mode="agent", confirmed_by="human:divyam", confirmed_at=now)
+    with pytest.raises(ValidationError):
+        Approval(mode="agent", confirmed_by="human:divyam")
+    with pytest.raises(ValidationError):
+        Approval(mode="human", confirmed_by="human:divyam", confirmed_at=now)
+    with pytest.raises(ValidationError):
+        Approval(mode="agent", confirmed_by="human:divyam", confirmed_at=datetime(2026, 1, 1))
 
 def test_decision_records_do_not_embed_relationships():
     with pytest.raises(ValidationError):

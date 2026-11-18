@@ -1,4 +1,4 @@
-"""Canonical DeciGraph decision schema (v1.1).
+"""Canonical DeciGraph decision schema (v1.2).
 
 Decision records are nodes. Relationships are stored separately as edge records
 under ``.decisions/graph/edges``.
@@ -13,7 +13,9 @@ from typing import Annotated, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-SCHEMA_VERSION = "1.1"
+SCHEMA_VERSION = "1.2"
+# Older versions that can still be read; they are upgraded to SCHEMA_VERSION in memory.
+READABLE_SCHEMA_VERSIONS = frozenset({"1.1", "1.2"})
 DECISION_ID_PATTERN = re.compile(r"^dec_[0-9a-f]{32}$")
 
 
@@ -95,6 +97,29 @@ class Implementation(StrictModel):
         return list(dict.fromkeys(cleaned))
 
 
+class ApprovalMode(str, Enum):
+    HUMAN = "human"
+    AGENT = "agent"
+
+
+class Approval(StrictModel):
+    """Who accepted or rejected a decision, and whether a human has confirmed an agent's call."""
+
+    mode: ApprovalMode
+    confirmed_by: str | None = None
+    confirmed_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def validate_confirmation(self) -> Self:
+        if (self.confirmed_by is None) != (self.confirmed_at is None):
+            raise ValueError("confirmed_by and confirmed_at must be set together")
+        if self.mode == ApprovalMode.HUMAN.value and self.confirmed_by is not None:
+            raise ValueError("only agent approvals can be confirmed")
+        if self.confirmed_at is not None and self.confirmed_at.tzinfo is None:
+            raise ValueError("confirmed_at must include a timezone")
+        return self
+
+
 class Decision(StrictModel):
     schema_version: str = SCHEMA_VERSION
     id: str = Field(default_factory=lambda: f"dec_{uuid.uuid4().hex}")
@@ -110,6 +135,7 @@ class Decision(StrictModel):
     proposed_by: str | None = None
     decided_by: str | None = None
     decided_at: datetime | None = None
+    approval: Approval | None = None
     sources: list[SourceReference] = Field(default_factory=list)
     implementation: Implementation = Field(default_factory=Implementation)
     created_at: datetime = Field(default_factory=utc_now)
@@ -125,9 +151,9 @@ class Decision(StrictModel):
     @field_validator("schema_version")
     @classmethod
     def validate_schema_version(cls, value: str) -> str:
-        if value != SCHEMA_VERSION:
+        if value not in READABLE_SCHEMA_VERSIONS:
             raise ValueError(f"unsupported schema_version {value!r}; expected {SCHEMA_VERSION!r}")
-        return value
+        return SCHEMA_VERSION
 
     @field_validator("decided_at", "created_at", "updated_at")
     @classmethod
