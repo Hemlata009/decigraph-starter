@@ -62,7 +62,6 @@ def test_unreadable_files_block_writes_and_reads_and_are_all_named(service, make
     with pytest.raises(RepositoryUnreadable):
         service.get("dec_" + "1" * 32)
 
-@pytest.mark.xfail(strict=True, reason="accept arrives in Task 6")
 def test_schema_11_file_is_saved_as_12_on_next_write(service, make_decision, human):
     saved = service.propose(make_decision("Old record"), actor=human).decisions[0]
     path = service.decisions.path_for(saved.id)

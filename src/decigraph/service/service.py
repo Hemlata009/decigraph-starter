@@ -10,12 +10,12 @@ from decigraph.graph.builder import GraphBuilder
 from decigraph.graph.models import Edge
 from decigraph.graph.repository import JSONEdgeRepository, serialize_edge
 from decigraph.graph.validation import GraphValidator, ValidationIssue
-from decigraph.repositories.errors import DecisionAlreadyExists, RepositoryError
+from decigraph.repositories.errors import DecisionAlreadyExists, RepositoryError, RevisionConflict
 from decigraph.repositories.filesystem import MarkdownDecisionRepository
 from decigraph.repositories.markdown import render_markdown
 from decigraph.schema import DECISION_ID_PATTERN, SCHEMA_VERSION, Decision, utc_now
 from decigraph.service.actors import Actor
-from decigraph.service.errors import GraphRuleViolation, NotFound, RepositoryUnreadable
+from decigraph.service.errors import GraphRuleViolation, InvalidAction, NotFound, RepositoryUnreadable
 from decigraph.service.journal import JournalEvent, JournalRepository, RecordChange, serialize_event
 from decigraph.service.policy import DecisionPolicy
 from decigraph.service.results import ActionResult
@@ -58,7 +58,47 @@ class DecisionService:
                 "proposed_by": actor.label(), "decided_by": None, "decided_at": None, "approval": None,
                 "created_at": now, "updated_at": now,
             })
-            return self._apply("propose", actor, before=before, put_decisions=[proposed])
+            return self._apply("propose", actor, now, before=before, put_decisions=[proposed])
+
+    def accept(self, decision_id: str, *, actor: Actor, expected_revision: int | None = None,
+               note: str = "") -> ActionResult:
+        """Accept a proposed decision. An agent's acceptance stays flagged until a human confirms it."""
+        def changes(current: Decision, now: datetime) -> dict:
+            self._require_status("accept", current, {"proposed"})
+            return {"status": "accepted", "decided_by": actor.label(), "decided_at": now,
+                    "approval": {"mode": actor.kind}}
+        return self._change_decision("accept", decision_id, actor, expected_revision, changes, note)
+
+    def reject(self, decision_id: str, *, actor: Actor, reason: str,
+               expected_revision: int | None = None) -> ActionResult:
+        """Reject a proposed decision. Humans only."""
+        def changes(current: Decision, now: datetime) -> dict:
+            self._require_reason("reject", reason)
+            self._require_status("reject", current, {"proposed"})
+            return {"status": "rejected", "decided_by": actor.label(), "decided_at": now,
+                    "approval": {"mode": actor.kind}}
+        return self._change_decision("reject", decision_id, actor, expected_revision, changes, reason)
+
+    def deprecate(self, decision_id: str, *, actor: Actor, reason: str,
+                  expected_revision: int | None = None) -> ActionResult:
+        """Retire a decision that is no longer in use. Humans only."""
+        def changes(current: Decision, now: datetime) -> dict:
+            self._require_reason("deprecate", reason)
+            self._require_status("deprecate", current, {"proposed", "accepted", "rejected"})
+            return {"status": "deprecated"}
+        return self._change_decision("deprecate", decision_id, actor, expected_revision, changes, reason)
+
+    def confirm(self, decision_id: str, *, actor: Actor) -> ActionResult:
+        """A human signs off a decision that an agent accepted on its own."""
+        def changes(current: Decision, now: datetime) -> dict:
+            self._require_status("confirm", current, {"accepted"})
+            approval = current.approval
+            if approval is None or approval.mode != "agent":
+                raise InvalidAction(f"Decision {current.id} was not accepted by an agent; nothing to confirm")
+            if approval.confirmed_by is not None:
+                raise InvalidAction(f"Decision {current.id} was already confirmed by {approval.confirmed_by}")
+            return {"approval": {"mode": "agent", "confirmed_by": actor.label(), "confirmed_at": now}}
+        return self._change_decision("confirm", decision_id, actor, None, changes, "")
 
     # ---------------------------------------------------------------------- reads
 
@@ -106,7 +146,44 @@ class DecisionService:
                     return decision
         raise NotFound(f"Decision {decision_id!r} does not exist")
 
-    def _apply(self, action: str, actor: Actor, *, before: GraphState,
+    def _change_decision(self, action: str, decision_id: str, actor: Actor, expected_revision: int | None,
+                         changes: Callable[[Decision, datetime], dict], note: str) -> ActionResult:
+        """Shared shape of every single-decision action.
+
+        Checks run in a fixed order: permission, load, existence, revision, then the
+        action's own state rules (inside ``changes``, which raises InvalidAction).
+        """
+        with self._lock:
+            before = self._begin(action, actor)
+            current = self._require(before[0], decision_id)
+            if expected_revision is not None and current.revision != expected_revision:
+                raise RevisionConflict(
+                    f"Decision {current.id} revision mismatch; current={current.revision}, expected={expected_revision}")
+            now = self._clock()
+            revised = self._revise(current, now, **changes(current, now))
+            return self._apply(action, actor, now, before=before, put_decisions=[revised], note=note)
+
+    @staticmethod
+    def _revise(current: Decision, now: datetime, **changes) -> Decision:
+        """A validated copy with the changes applied and the revision bumped."""
+        return Decision.model_validate({
+            **current.model_dump(mode="python"), **changes,
+            "schema_version": SCHEMA_VERSION, "revision": current.revision + 1, "updated_at": now,
+        })
+
+    @staticmethod
+    def _require_status(action: str, decision: Decision, allowed: set[str]) -> None:
+        if decision.status not in allowed:
+            raise InvalidAction(
+                f"Cannot {action} decision {decision.id}: it is {decision.status} "
+                f"(allowed from: {', '.join(sorted(allowed))})")
+
+    @staticmethod
+    def _require_reason(action: str, reason: str) -> None:
+        if not isinstance(reason, str) or not reason.strip():
+            raise InvalidAction(f"A reason is required to {action} a decision")
+
+    def _apply(self, action: str, actor: Actor, now: datetime, *, before: GraphState,
                put_decisions: Iterable[Decision] = (), put_edges: Iterable[Edge] = (),
                remove_edges: Iterable[Edge] = (), note: str = "") -> ActionResult:
         """The one write path: check the proposed state, then commit records + journal together."""
@@ -150,7 +227,7 @@ class DecisionService:
             [decision.id for decision in put_decisions]
             + [endpoint for edge in touched_edges for endpoint in (edge.source_id, edge.target_id)]))
         event = JournalEvent(
-            timestamp=self._clock(), actor=actor, action=action, decision_ids=decision_ids,
+            timestamp=now, actor=actor, action=action, decision_ids=decision_ids,
             edge_ids=[edge.edge_id for edge in touched_edges], changes=changes, note=note,
         )
 
