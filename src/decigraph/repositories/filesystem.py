@@ -23,6 +23,9 @@ class MarkdownDecisionRepository(DecisionRepository):
             raise ValueError("invalid DeciGraph decision ID")
         return self.storage_dir / f"{decision_id}.md"
 
+    def path_for(self, decision_id: str) -> Path:
+        return self._path_for(decision_id)
+
     def _read_path(self, path: Path) -> Decision:
         try:
             decision = parse_markdown(path.read_text(encoding="utf-8"))
