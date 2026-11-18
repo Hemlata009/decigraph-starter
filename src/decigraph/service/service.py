@@ -307,7 +307,9 @@ class DecisionService:
         """A validated copy with the changes applied and the revision bumped."""
         return Decision.model_validate({
             **current.model_dump(mode="python"), **changes,
-            "schema_version": SCHEMA_VERSION, "revision": current.revision + 1, "updated_at": now,
+            "schema_version": SCHEMA_VERSION, "revision": current.revision + 1,
+            # Never move backwards: the record may come from a machine whose clock runs ahead.
+            "updated_at": max(now, current.updated_at),
         })
 
     @staticmethod
@@ -402,7 +404,15 @@ class DecisionService:
         unit.write(self.journal.path_for(event), serialize_event(event))
         unit.commit()
 
-        self._builder.build()
+        # The records and the journal are saved at this point. graph.json is only a
+        # generated cache, so a failure to rebuild it is reported, not raised.
+        try:
+            self._builder.build()
+        except Exception as error:
+            warnings.append(ValidationIssue(
+                "index_rebuild_failed", "warning",
+                f"{action} was saved, but graph.json could not be rebuilt ({error}); "
+                "it will be rebuilt by the next action"))
         return ActionResult(
             action=action, decisions=put_decisions, edges=put_edges,
             removed_edges=[edge.edge_id for edge in remove_edges], event=event, warnings=warnings,

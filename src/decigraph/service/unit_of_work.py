@@ -1,9 +1,15 @@
 """All-or-nothing writes across several files.
 
 Nothing touches disk until ``commit()``. If any step of the commit fails, every
-file is put back exactly as it was. A power cut in the middle of a commit can
-still leave a partial state (a plain filesystem has no multi-file transaction);
-``DecisionService.validate()`` will detect that.
+file that was already changed is put back as it was, and the original error is
+re-raised.
+
+Two limits remain, because a plain filesystem has no multi-file transaction:
+
+* If a file cannot be put back (for example another program has it locked),
+  rollback carries on with the rest and the re-raised error lists those files
+  in its ``unrestored`` attribute.
+* A power cut in the middle of a commit can leave a partial state.
 """
 from __future__ import annotations
 
@@ -17,6 +23,13 @@ def _temp_path(directory: Path) -> Path:
     fd, name = tempfile.mkstemp(prefix=".uow.", suffix=".tmp", dir=directory)
     os.close(fd)
     return Path(name)
+
+
+def _remove_quietly(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 class UnitOfWork:
@@ -42,7 +55,7 @@ class UnitOfWork:
 
         staged: dict[Path, Path] = {}    # target -> temp file holding the new content
         backups: dict[Path, Path] = {}   # target -> copy of the original content
-        applied: list[Path] = []         # targets already replaced or removed
+        applied: list[Path] = []         # targets that were actually replaced or removed
         try:
             for target, content in self._writes.items():
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -57,22 +70,30 @@ class UnitOfWork:
                     backup = _temp_path(target.parent)
                     backups[target] = backup
                     shutil.copy2(target, backup)
+            # A target joins ``applied`` only after its change succeeded: a file whose
+            # replace failed is still untouched and must not be "restored".
             for target, temp in staged.items():
-                applied.append(target)
                 os.replace(temp, target)
-            for target in self._deletes:
                 applied.append(target)
+            for target in self._deletes:
                 target.unlink()
-        except BaseException:
-            # Put every touched file back. Restoring copies the backup rather than
-            # renaming it, so rollback does not depend on the call that just failed.
+                applied.append(target)
+        except BaseException as error:
+            # Best effort per file: one file that cannot be put back must not stop
+            # the others from being put back. Restoring copies the backup instead of
+            # renaming it, so it does not depend on the call that just failed.
+            unrestored: list[Path] = []
             for target in reversed(applied):
-                if target in backups:
-                    shutil.copy2(backups[target], target)
-                else:
-                    target.unlink(missing_ok=True)
+                try:
+                    if target in backups:
+                        shutil.copy2(backups[target], target)
+                    else:
+                        target.unlink(missing_ok=True)
+                except OSError:
+                    unrestored.append(target)
             for leftover in [*staged.values(), *backups.values()]:
-                leftover.unlink(missing_ok=True)
+                _remove_quietly(leftover)
+            error.unrestored = unrestored
             raise
         for backup in backups.values():
-            backup.unlink(missing_ok=True)
+            _remove_quietly(backup)

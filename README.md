@@ -134,7 +134,7 @@ allow_agent_accept: false   # default is true
 
 ### Errors
 
-All service errors subclass `ServiceError`: `NotFound`, `PolicyViolation`, `InvalidAction`, `InvalidConfig`, `GraphRuleViolation` (carries `.issues`, including the cycle path) and `RepositoryUnreadable` (carries `.paths`). A refused action writes nothing.
+Service errors subclass `ServiceError`: `NotFound`, `PolicyViolation`, `InvalidAction`, `InvalidConfig`, `GraphRuleViolation` (carries `.issues`, including the cycle path) and `RepositoryUnreadable` (carries `.paths`). Two errors are shared with the repositories and subclass `RepositoryError` instead: `DecisionAlreadyExists` and `RevisionConflict`. A refused action writes nothing.
 
 Problems that already exist in a repository (for example a dangling edge after a merge) do not block unrelated actions; only *new* errors are refused. Files that cannot be parsed at all (such as Git conflict markers) must be fixed first: every action raises `RepositoryUnreadable` naming them.
 
@@ -144,7 +144,9 @@ Each successful write action adds one file under `.decisions/journal/<UTC timest
 
 ### Known limitation
 
-If a write fails part-way, every file is restored. A power cut in the middle of a write can still leave a partial state, because a plain filesystem has no multi-file transaction; `service.validate()` detects it.
+If a write fails part-way, every changed file is put back and the error is re-raised. Two limits remain, because a plain filesystem has no multi-file transaction: a file that cannot be put back (for example one locked by another program) is listed in the error's `unrestored` attribute, and a power cut in the middle of a write can leave a partial state. `service.validate()` catches many such states (for example a `superseded` decision without its edge) but not all of them.
+
+`graph.json` is a generated cache. If it cannot be rebuilt after an action, the action still succeeds and the result carries the warning `index_rebuild_failed`.
 
 ## Validation
 

@@ -11,9 +11,6 @@ from decigraph.repositories.errors import DecisionAlreadyExists, CorruptDecision
 
 @runtime_checkable
 class EdgeRepository(Protocol):
-    def path_for(self, edge_id: str) -> Path:
-        return self._path_for(edge_id)
-
     def create(self, edge: Edge) -> Edge: ...
     def get(self, edge_id: str) -> Edge | None: ...
     def list_all(self) -> list[Edge]: ...
