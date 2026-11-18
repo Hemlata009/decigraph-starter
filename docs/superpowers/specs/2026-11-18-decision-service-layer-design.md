@@ -1,7 +1,7 @@
 # Decision Service Layer — Design
 
 Date: 2026-11-18
-Status: Draft, awaiting approval
+Status: Design questions settled with the user (2026-11-18); proceeding to implementation plan
 Builds on: DeciGraph Graph Core v0.2.0 (`src/decigraph/`)
 
 ## 1. Intent and why
@@ -335,5 +335,6 @@ TDD, pytest, `tmp_path` repositories. At minimum:
      `before_revision`, `after_revision`, `before_status` and `after_status` are always
      `None`; `change` alone says what happened. For decisions, `before_*` is `None` on
      `created`. (Claude's call.)
-6. **Agent withdrawing its own work.** Open — see the question put to the user; section 7.3
-   is updated with the answer.
+6. **Agent withdrawing its own work.** Decided by the user: **no**. Only humans may reject,
+   deprecate or confirm, including decisions an agent proposed or accepted itself. The
+   permission table in 7.3 stands as written.
