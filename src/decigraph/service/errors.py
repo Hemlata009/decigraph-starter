@@ -1,0 +1,42 @@
+"""Errors raised by the Decision Service."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from decigraph.graph.validation import ValidationIssue
+
+
+class ServiceError(Exception):
+    """Base exception for Decision Service operations."""
+
+
+class NotFound(ServiceError):
+    """A decision or edge the action refers to does not exist."""
+
+
+class PolicyViolation(ServiceError):
+    """The actor is not allowed to perform this action."""
+
+
+class InvalidAction(ServiceError):
+    """The action makes no sense for the record's current state or the given input."""
+
+
+class InvalidConfig(ServiceError):
+    """The project's .decisions/config.yaml cannot be used."""
+
+
+class GraphRuleViolation(ServiceError):
+    """The action would add a new graph validation error; nothing was written."""
+
+    def __init__(self, message: str, issues: list[ValidationIssue]) -> None:
+        super().__init__(message)
+        self.issues = list(issues)
+
+
+class RepositoryUnreadable(ServiceError):
+    """One or more record files cannot be parsed; they must be fixed first."""
+
+    def __init__(self, paths: list[Path]) -> None:
+        self.paths = list(paths)
+        super().__init__("Cannot read: " + ", ".join(str(path) for path in self.paths))
