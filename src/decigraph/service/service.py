@@ -10,18 +10,18 @@ from decigraph.graph.builder import GraphBuilder
 from pydantic import ValidationError
 
 from decigraph.graph.models import Edge
-from decigraph.graph.relationships import RelationType
+from decigraph.graph.relationships import RelationType, relationship_spec
 from decigraph.graph.repository import JSONEdgeRepository, serialize_edge
-from decigraph.graph.validation import GraphValidator, ValidationIssue
+from decigraph.graph.validation import GraphValidator, ValidationIssue, ValidationReport
 from decigraph.repositories.errors import DecisionAlreadyExists, RepositoryError, RevisionConflict
 from decigraph.repositories.filesystem import MarkdownDecisionRepository
 from decigraph.repositories.markdown import render_markdown
-from decigraph.schema import DECISION_ID_PATTERN, SCHEMA_VERSION, Decision, utc_now
+from decigraph.schema import DECISION_ID_PATTERN, SCHEMA_VERSION, Decision, DecisionQuery, utc_now
 from decigraph.service.actors import Actor
 from decigraph.service.errors import GraphRuleViolation, InvalidAction, NotFound, RepositoryUnreadable
 from decigraph.service.journal import JournalEvent, JournalRepository, RecordChange, serialize_event
 from decigraph.service.policy import DecisionPolicy
-from decigraph.service.results import ActionResult
+from decigraph.service.results import ActionResult, RelatedDecision
 from decigraph.service.unit_of_work import UnitOfWork
 
 GraphState = tuple[list[Decision], list[Edge]]
@@ -172,7 +172,80 @@ class DecisionService:
         decisions, _ = self._load()
         return self._require(decisions, decision_id)
 
+    def search(self, text: str | None = None, query: DecisionQuery | None = None) -> list[Decision]:
+        """Decisions matching the filters and the text, newest first.
+
+        ``text`` is a case-insensitive substring match over title, summary, context
+        and rationale. The limit is applied last, after every filter.
+        """
+        query = query or DecisionQuery()
+        needle = (text or "").strip().lower()
+        decisions, _ = self._load()
+        matches = [
+            decision for decision in decisions
+            if self._matches_query(decision, query) and (not needle or any(
+                needle in field.lower()
+                for field in (decision.title, decision.summary, decision.context, decision.rationale)))
+        ]
+        matches.sort(key=lambda decision: decision.updated_at, reverse=True)
+        return matches[:query.limit]
+
+    def related(self, decision_id: str, *, relation: RelationType | str | None = None,
+                direction: str = "both") -> list[RelatedDecision]:
+        """Neighbours of a decision, described from that decision's point of view."""
+        if direction not in ("outgoing", "incoming", "both"):
+            raise ValueError("direction must be 'outgoing', 'incoming' or 'both'")
+        wanted = None if relation is None else RelationType(relation)
+        decisions, edges = self._load()
+        self._require(decisions, decision_id)
+        by_id = {decision.id: decision for decision in decisions}
+        found: list[RelatedDecision] = []
+        for edge in edges:
+            if decision_id not in (edge.source_id, edge.target_id) or (wanted and edge.relation != wanted):
+                continue
+            other = by_id.get(edge.target_id if edge.source_id == decision_id else edge.source_id)
+            if other is None:
+                continue  # dangling edge: reported by validate(), not shown as a neighbour
+            spec = relationship_spec(edge.relation)
+            if spec.directionality == "undirected":
+                seen, label = "undirected", edge.relation.value
+            elif edge.source_id == decision_id:
+                seen, label = "outgoing", edge.relation.value
+            else:
+                seen, label = "incoming", spec.reverse_query
+            if direction == "both" or seen in (direction, "undirected"):
+                found.append(RelatedDecision(decision=other, edge=edge, relation=edge.relation.value,
+                                             direction=seen, label=label))
+        found.sort(key=lambda item: (item.relation, item.decision.id))
+        return found
+
+    def history(self, decision_id: str) -> list[JournalEvent]:
+        """Every journaled action that touched this decision, oldest first."""
+        decisions, _ = self._load()
+        self._require(decisions, decision_id)
+        return [event for event in self.journal.list_all() if decision_id in event.decision_ids]
+
+    def validate(self) -> ValidationReport:
+        """Check the whole graph as it is on disk right now."""
+        return self._validator.validate(*self._load())
+
     # -------------------------------------------------------------------- helpers
+
+    @staticmethod
+    def _matches_query(decision: Decision, query: DecisionQuery) -> bool:
+        """Same filter rules as MarkdownDecisionRepository.list."""
+        if query.statuses and decision.status not in {getattr(s, "value", s) for s in query.statuses}:
+            return False
+        if query.tags and not set(query.tags).issubset(decision.scope.tags):
+            return False
+        if query.component and query.component not in decision.scope.components:
+            return False
+        if query.path:
+            wanted = query.path.rstrip("/")
+            if not any(path == wanted or path.startswith(wanted + "/") or wanted.startswith(path.rstrip("/") + "/")
+                       for path in decision.scope.paths):
+                return False
+        return True
 
     def _begin(self, action: str, actor: Actor) -> GraphState:
         """Start of every write action: permission check, then a full, strict load."""

@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import pytest
-from decigraph import DecisionService, GraphValidator
+from decigraph import DecisionService
 from decigraph.repositories.errors import RevisionConflict
 from decigraph.service import InvalidAction, NotFound, PolicyViolation
 from conftest import repo_snapshot
@@ -35,7 +35,7 @@ def test_agent_accept_is_marked_and_warned_until_confirmed(clocked, make_decisio
     c = clocked.confirm(d.id, actor=human).decisions[0]
     assert (c.status, c.revision, c.decided_by, c.approval.confirmed_by) == ("accepted", 3, "agent:claude-code", "human:divyam")
     assert c.approval.confirmed_at is not None
-    assert GraphValidator().validate(*clocked._load()).warnings == []
+    assert clocked.validate().warnings == []
 
 def test_agent_accept_refused_when_switched_off(clocked, make_decision, agent):
     d = proposed(clocked, make_decision, agent)

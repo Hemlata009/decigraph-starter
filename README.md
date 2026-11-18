@@ -76,6 +76,76 @@ print("Payment dependencies:", graph.adjacency.outgoing[payment.id])
 print("Decisions depending on auth:", graph.adjacency.incoming[auth.id])
 ```
 
+## Decision Service
+
+`DecisionService` is the single entry point for callers (the future MCP server, agent plugin and CI checks). Use it instead of the repositories. Every action is checked against the graph rules **before** anything is written, multi-file actions are written together or not at all, and every action is recorded in a journal.
+
+```python
+from pathlib import Path
+from decigraph import Actor, Decision, DecisionService
+
+service = DecisionService(Path.cwd())
+agent, human = Actor.agent("claude-code"), Actor.human("divyam")
+
+# The agent proposes and (if the project allows it) accepts on its own.
+mysql = service.propose(Decision(title="Use MySQL", summary="Primary relational store."), actor=agent).decisions[0]
+result = service.accept(mysql.id, actor=agent)
+print([w.code for w in result.warnings])   # ['unconfirmed_agent_decision']
+
+# A human signs off the agent's decision.
+service.confirm(mysql.id, actor=human)
+
+# Replace it: new decision + supersedes edge + old status change, as one action.
+new, old = service.supersede(
+    mysql.id, Decision(title="Use PostgreSQL", summary="Better fit for our workload."),
+    actor=human, note="scaling limits",
+).decisions
+print(old.status)                           # superseded
+
+print([e.action for e in service.history(mysql.id)])   # ['propose', 'accept', 'confirm', 'supersede']
+print([r.label for r in service.related(mysql.id)])    # ['superseded_by']
+```
+
+### Actions
+
+| Action | What it does | Human | Agent |
+|---|---|---|---|
+| `propose` | Save a new decision as `proposed` | yes | yes |
+| `accept` | `proposed` -> `accepted` | yes | only if `allow_agent_accept` |
+| `supersede` | Replace an accepted decision with a new one | yes | only if `allow_agent_accept` |
+| `reject` | `proposed` -> `rejected` (reason required) | yes | no |
+| `deprecate` | Retire a decision (reason required) | yes | no |
+| `confirm` | Sign off a decision an agent accepted | yes | no |
+| `link` / `unlink` | Add or remove `depends_on`, `conflicts_with`, `related_to` | yes | yes |
+| `get`, `search`, `related`, `history`, `validate` | Read-only | yes | yes |
+
+`supersedes` relationships are created only by `supersede()`, so the edge and the old decision's status can never go out of step.
+
+### Two approval modes
+
+- **Agent suggests, human finalises:** the agent calls `propose`; a human calls `accept` or `reject`.
+- **Agent decides alone:** the agent calls `accept`. The record is stored with `approval.mode: agent`, and `validate()` reports the warning `unconfirmed_agent_decision` until a human calls `confirm`.
+
+To forbid agents from accepting on their own, commit `.decisions/config.yaml`:
+
+```yaml
+allow_agent_accept: false   # default is true
+```
+
+### Errors
+
+All service errors subclass `ServiceError`: `NotFound`, `PolicyViolation`, `InvalidAction`, `InvalidConfig`, `GraphRuleViolation` (carries `.issues`, including the cycle path) and `RepositoryUnreadable` (carries `.paths`). A refused action writes nothing.
+
+Problems that already exist in a repository (for example a dangling edge after a merge) do not block unrelated actions; only *new* errors are refused. Files that cannot be parsed at all (such as Git conflict markers) must be fixed first: every action raises `RepositoryUnreadable` naming them.
+
+### Journal
+
+Each successful write action adds one file under `.decisions/journal/<UTC timestamp>_<event id>.json` recording who did what, when, and the before/after revision and status. One file per event keeps the journal free of merge conflicts; commit these files. `service.history(decision_id)` returns a decision's events, oldest first.
+
+### Known limitation
+
+If a write fails part-way, every file is restored. A power cut in the middle of a write can still leave a partial state, because a plain filesystem has no multi-file transaction; `service.validate()` detects it.
+
 ## Validation
 
 ```python
@@ -120,12 +190,12 @@ Cross-process locking is intentionally deferred in this prototype: Git branches 
 
 ## Schema evolution
 
-Decision records use schema version `1.1`; embedded `relationships[]` has been removed. Old `1.0` decision files need an explicit migration that extracts their relationships into edge files before they are opened by this version. This starter does not automatically migrate old records.
+Decision records use schema version `1.2`, which adds the optional `approval` field. Version `1.1` files are still read and are saved as `1.2` on their next change. Embedded `relationships[]` has been removed. Old `1.0` decision files need an explicit migration that extracts their relationships into edge files before they are opened by this version. This starter does not automatically migrate old records.
 
 JSON Schemas are included in `schemas/` and generated from the Pydantic v2 models.
 
 ## Current scope and next work
 
-Implemented: decision and edge schemas, Markdown and JSON repositories, deterministic edge IDs, relationship registry, generated graph index, adjacency indexes, structural validation, per-relation cycle validation, candidate-edge cycle checks, and merge-review findings.
+Implemented: decision and edge schemas, Markdown and JSON repositories, deterministic edge IDs, relationship registry, generated graph index, adjacency indexes, structural validation, per-relation cycle validation, candidate-edge cycle checks, merge-review findings, and the Decision Service Layer (checked all-or-nothing actions, human/agent approval policy, journal).
 
-Not implemented yet: v1.0 migration utility, Decision Service Layer, MCP tools, coding-agent Skill, GitHub PR/check integration, merge-base diff analysis, and LLM-based semantic contradiction detection.
+Not implemented yet: v1.0 migration utility, MCP tools, coding-agent Skill, GitHub PR/check integration, merge-base diff analysis, and LLM-based semantic contradiction detection.
