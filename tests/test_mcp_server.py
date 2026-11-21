@@ -108,10 +108,12 @@ def test_supersede_amend_comment_and_implementation(repo):
     old = call("propose_decision", title="Use MySQL", summary="Store")["decisions"][0]["id"]
     with pytest.raises(ToolError, match="proposed"):
         call("supersede_decision", old_id=old, title="Use PostgreSQL", summary="Better fit")
+    assert call("amend_decision", id=old, paths=["src/db"])["decisions"][0]["paths"] == ["src/db"]   # still a proposal
     call("accept_decision", id=old)
     with pytest.raises(ToolError, match="only its scope"):
         call("amend_decision", id=old, summary="Changed my mind")
-    assert call("amend_decision", id=old, paths=["src/db"])["decisions"][0]["paths"] == ["src/db"]
+    with pytest.raises(ToolError, match="Only a human may change the scope"):
+        call("amend_decision", id=old, paths=[])                 # an agent must not be able to switch a decision off
     out = call("supersede_decision", old_id=old, title="Use PostgreSQL", summary="Better fit", note="scaling")
     new_id = out["decisions"][0]["id"]
     assert [d["status"] for d in out["decisions"]] == ["accepted", "superseded"]

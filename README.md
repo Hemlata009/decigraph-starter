@@ -71,11 +71,12 @@ To try it on ready-made data, build the demo repositories: `python demo/build_de
 
 | Action | Person | Agent |
 |---|---|---|
-| `propose`, `amend`, `comment`, `link`, `unlink`, `implement` | yes | yes |
+| `propose`, `amend` a proposal, `comment`, `link`, `unlink`, `implement` | yes | yes |
+| `amend` the scope or review date of an accepted decision | yes | no |
 | `accept`, `supersede` | yes | only if `allow_agent_accept` is on and one approval is enough |
 | `approve`, `reject`, `deprecate`, `confirm` | yes | no |
 
-A decision accepted by an agent is marked as such and reported until a person runs `decigraph confirm`. A command run inside an agent's shell (Claude Code, Cursor) acts as that agent, so an agent cannot approve its own work through the command line. On one machine this boundary is advisory; the pull-request check and code review are the real gate.
+When `approvers` is set, an agent may accept only while acting for one of them. A decision accepted by an agent is marked as such and reported until a person runs `decigraph confirm`. A command run inside an agent's shell (Claude Code, Cursor) acts as that agent, so an agent cannot approve its own work through the command line. On one machine this boundary is advisory; the pull-request check and code review are the real gate.
 
 The text of an accepted decision cannot be edited. To change what was decided, supersede it; the old decision stays in history. Editing a proposal drops approvals already given, because people signed the earlier text.
 

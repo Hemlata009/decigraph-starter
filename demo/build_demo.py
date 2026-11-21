@@ -89,6 +89,7 @@ def start(target: Path, config: str) -> tuple[Repo, DecisionService, Clock]:
     service = DecisionService(target, clock=clock)
     (service.base_dir / "config.yaml").write_text(config, encoding="utf-8")
     (service.base_dir / ".gitignore").write_text("graph/index/\n.lock\n*.tmp\n", encoding="utf-8")
+    (service.base_dir / ".gitattributes").write_text("* text eol=lf\n", encoding="utf-8")
     return repo, service, clock
 
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   Brief, FileTrace, StatusPayload, codeLensTitle, contextValue, decisionMarkdown, hoverMarkdown, lineAnnotation,
-  person, segmentAt, splitCommand, statusBarText, treeGroups,
+  insideRoot, person, segmentAt, splitCommand, statusBarText, treeGroups,
 } from '../../src/model';
 
 const brief = (title: string, extra: Partial<Brief> = {}): Brief => ({
@@ -77,6 +77,15 @@ test('treeGroups puts what needs attention first and never lists a proposal twic
   assert.equal(contextValue(retry, false), 'decision.unconfirmed');
   assert.equal(statusBarText(status), '$(type-hierarchy) 3 · 2 to review');
   assert.equal(statusBarText(undefined), '$(type-hierarchy) Decisions');
+});
+
+test('insideRoot refuses anything that would leave the repository', () => {
+  assert.equal(insideRoot('src/shop/db.py'), 'src/shop/db.py');
+  assert.equal(insideRoot('./src//shop/'), 'src/shop');
+  assert.equal(insideRoot('src\\win\\a.py'), 'src/win/a.py');
+  for (const bad of ['../../.ssh/config', 'src/../../etc/passwd', '/etc/passwd', 'C:\\Windows\\system.ini', '\\\\server\\share', '', '.']) {
+    assert.equal(insideRoot(bad), undefined, bad);
+  }
 });
 
 test('helpers', () => {

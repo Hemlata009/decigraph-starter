@@ -313,10 +313,11 @@ def amend_decision(
     review_by: str | None = None,
     note: str = "",
 ) -> dict[str, Any]:
-    """Correct a proposal, or update the paths and review date of an accepted decision (for example after files moved).
+    """Correct a proposal that has not been accepted yet. Changing it drops approvals already given.
 
-    Changing a proposal's text drops approvals already given. What an accepted
-    decision says cannot be edited: use supersede_decision.
+    An accepted decision cannot be amended by an agent. To change what it says, use
+    supersede_decision. To change which paths it governs (for example after files moved),
+    ask the user to run: decigraph amend <id> --path <new path>
     """
     def run():
         service = _service()

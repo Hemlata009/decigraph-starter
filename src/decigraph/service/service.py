@@ -100,6 +100,7 @@ class DecisionService:
 
         def changes(current: Decision, now: datetime) -> dict:
             self._require_status("accept", current, {"proposed"})
+            self._refuse_self_approval(current, actor)
             return {"status": "accepted", "decided_by": actor.label(), "decided_at": now,
                     "approval": {"mode": actor.kind}}
         return self._change_decision("accept", decision_id, actor, expected_revision, changes, note)
@@ -157,6 +158,10 @@ class DecisionService:
                     raise PolicyViolation(
                         f"This project needs {self._policy.required_approvals} approvals: propose the replacement, "
                         "collect its approvals, then supersede with its ID")
+                if not self._policy.allow_self_approval:
+                    raise PolicyViolation(
+                        "This project does not let anyone approve their own proposals: propose the replacement, "
+                        "have someone else accept it, then supersede with its ID")
                 if any(existing.id == new.id for existing in before[0]):
                     raise DecisionAlreadyExists(f"Decision {new.id} already exists")
                 approvals = []
@@ -189,8 +194,9 @@ class DecisionService:
         """Edit a decision's content.
 
         A proposal can change freely, but any approvals collected so far are dropped,
-        because people signed the earlier text. An accepted decision is fixed: only its
-        scope and review date can move (use supersede to change what was decided).
+        because people signed the earlier version (changing only the review date keeps
+        them). An accepted decision is fixed: only its scope and review date can move,
+        and only a person may move them (use supersede to change what was decided).
         """
         unknown = sorted(set(fields) - _AMENDABLE)
         if unknown or not fields:
@@ -199,13 +205,16 @@ class DecisionService:
 
         def changes(current: Decision, now: datetime) -> dict:
             self._require_status("amend", current, {"proposed", "accepted"})
-            if current.status == "accepted" and set(fields) - _AMENDABLE_WHEN_ACCEPTED:
-                raise InvalidAction(
-                    f"Decision {current.id} is accepted; only its scope and review date can change. "
-                    "Use supersede to replace what was decided")
+            if current.status == "accepted":
+                if set(fields) - _AMENDABLE_WHEN_ACCEPTED:
+                    raise InvalidAction(
+                        f"Decision {current.id} is accepted; only its scope and review date can change. "
+                        "Use supersede to replace what was decided")
+                # Narrowing a scope can switch a decision off, so it is a deciding action.
+                self._policy.check("rescope", actor)
             update = {key: (value.model_dump(mode="python") if isinstance(value, Scope) else value)
                       for key, value in fields.items()}
-            if current.status == "proposed" and set(fields) - _AMENDABLE_WHEN_ACCEPTED:
+            if current.status == "proposed" and set(fields) - {"review_by"}:
                 update["approvals"] = []
             return update
 
@@ -563,11 +572,9 @@ class DecisionService:
         """A person approves; the decision is accepted once enough people have."""
         def changes(current: Decision, now: datetime) -> dict:
             self._require_status(action, current, {"proposed"})
-            if any(signoff.by == actor.label() for signoff in current.approvals):
+            if any(signoff.by.lower() == actor.label() for signoff in current.approvals):
                 raise InvalidAction(f"{actor.id} has already approved decision {current.id}")
-            if not self._policy.allow_self_approval and current.proposed_by == actor.label():
-                raise PolicyViolation(
-                    "This project does not let people approve their own proposals (allow_self_approval is false)")
+            self._refuse_self_approval(current, actor)
             approvals = [*[signoff.model_dump(mode="python") for signoff in current.approvals],
                          {"by": actor.label(), "name": actor.name, "at": now, "note": note}]
             if len(approvals) < self._policy.required_approvals:
@@ -585,6 +592,11 @@ class DecisionService:
                     f"{len(decision.approvals)} of {needed} approvals recorded; the decision stays proposed",
                     (decision.id,)))
             return result
+
+    def _refuse_self_approval(self, decision: Decision, actor: Actor) -> None:
+        if not self._policy.allow_self_approval and (decision.proposed_by or "").lower() == actor.label():
+            raise PolicyViolation(
+                "This project does not let anyone approve their own proposals (allow_self_approval is false)")
 
     def _change_decision(self, action: str, decision_id: str, actor: Actor, expected_revision: int | None,
                          changes: Callable[[Decision, datetime], dict], note: str) -> ActionResult:

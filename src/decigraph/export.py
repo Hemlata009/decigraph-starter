@@ -56,7 +56,10 @@ def graph_payload(service: DecisionService) -> dict[str, Any]:
 def to_html(service: DecisionService, payload: dict[str, Any] | None = None) -> str:
     """One HTML file with the graph data embedded; opens in any browser, no server."""
     template = resources.files("decigraph").joinpath("assets/graph.html").read_text(encoding="utf-8")
-    data = json.dumps(payload or graph_payload(service), ensure_ascii=False).replace("</", "<\\/")
+    # Decision text is untrusted: no character that could end or confuse the script element may appear raw.
+    data = json.dumps(payload or graph_payload(service), ensure_ascii=False)
+    for char in ("<", ">", "&", chr(0x2028), chr(0x2029)):
+        data = data.replace(char, "\\" + "u%04x" % ord(char))
     return template.replace(_DATA_SLOT, data)
 
 

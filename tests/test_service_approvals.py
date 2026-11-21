@@ -76,15 +76,19 @@ def test_self_approval_can_be_forbidden(service):
     assert service.accept(d.id, actor=BEN).decisions[0].status == "accepted"
 
 
-def test_amending_a_proposal_drops_approvals_but_rescoping_does_not(service):
+def test_amending_a_proposal_drops_approvals_unless_only_the_review_date_moved(service):
+    from datetime import date
     configure(service, "required_approvals: 2\n")
     d = propose(service)
     service.approve(d.id, actor=ASHA)
-    rescoped = service.amend(d.id, actor=BEN, scope={"paths": ["src/db"]})
-    assert len(rescoped.decisions[0].approvals) == 1 and rescoped.warnings == []
+    dated = service.amend(d.id, actor=BEN, review_by=date(2030, 1, 1))
+    assert len(dated.decisions[0].approvals) == 1 and dated.warnings == []
     reworded = service.amend(d.id, actor=BEN, summary="A different thing entirely")
     assert reworded.decisions[0].approvals == [] and [w.code for w in reworded.warnings] == ["approvals_reset"]
     assert reworded.decisions[0].summary == "A different thing entirely"
+    service.approve(d.id, actor=ASHA)
+    rescoped = service.amend(d.id, actor=AGENT, scope={"paths": ["**"]})        # what was approved is no longer what is proposed
+    assert rescoped.decisions[0].approvals == [] and [w.code for w in rescoped.warnings] == ["approvals_reset"]
 
 
 def test_accepted_decision_text_is_fixed(service):

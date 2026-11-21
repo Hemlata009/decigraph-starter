@@ -144,6 +144,18 @@ export function contextValue(decision: Brief, waitingForYou: boolean): string {
   return parts.join('.');
 }
 
+/** A repository-relative path, or undefined when the target would leave the repository. */
+export function insideRoot(target: string, separator = '/'): string | undefined {
+  const parts: string[] = [];
+  for (const part of target.split(/[\\/]/)) {
+    if (part === '' || part === '.') { continue; }
+    if (part === '..') { return undefined; }
+    parts.push(part);
+  }
+  if (/^([a-zA-Z]:|[\\/])/.test(target) || parts.length === 0) { return undefined; }
+  return parts.join(separator);
+}
+
 /** Split a configured command line into program and arguments, honouring quotes. */
 export function splitCommand(command: string): string[] {
   const parts: string[] = [];

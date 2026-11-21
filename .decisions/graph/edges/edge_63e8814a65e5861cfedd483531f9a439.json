@@ -1,0 +1,10 @@
+{
+  "created_at": "2026-11-21T21:11:03.957362Z",
+  "created_by": "agent:claude-code",
+  "edge_id": "edge_63e8814a65e5861cfedd483531f9a439",
+  "note": "",
+  "relation": "depends_on",
+  "schema_version": "1.0",
+  "source_id": "dec_29917afbdf464dc8ba696f39bb099747",
+  "target_id": "dec_92cb4d27df0e4895a880af6411ef1af9"
+}

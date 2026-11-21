@@ -67,7 +67,7 @@ Call `review_changes` with the base branch. It reports new conflicts between acc
 | `decision_overview` | See what is pending, unconfirmed or broken |
 | `propose_decision` | Record a new decision |
 | `supersede_decision` | Replace an accepted decision |
-| `amend_decision` | Fix a proposal, or update the paths of an accepted decision after files move |
+| `amend_decision` | Fix a proposal. For an accepted decision whose files moved, give the user the command `decigraph amend <id> --path <new path>` |
 | `link_decisions` / `unlink_decisions` | Relate two decisions |
 | `comment_on_decision` | Add a remark to the history |
 | `record_implementation` | Attach commits or pull requests |

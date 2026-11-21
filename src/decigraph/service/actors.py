@@ -4,7 +4,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Annotated
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from decigraph.schema import StrictModel
 
@@ -20,6 +20,12 @@ class Actor(StrictModel):
     name: Annotated[str, Field(max_length=160)] | None = None
     # For an agent: the person whose session it is acting in.
     on_behalf_of: Annotated[str, Field(max_length=120, pattern=r"^[^\s:]+$")] | None = None
+
+    @field_validator("id", "on_behalf_of", mode="before")
+    @classmethod
+    def lower_case(cls, value):
+        # E-mail addresses identify people; "Asha@x.io" and "asha@x.io" are one person.
+        return value.lower() if isinstance(value, str) else value
 
     def label(self) -> str:
         """Stable text form stored in records, e.g. ``agent:claude-code``."""
