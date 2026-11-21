@@ -34,6 +34,14 @@ class GraphRuleViolation(ServiceError):
         self.issues = list(issues)
 
 
+class RepositoryBusy(ServiceError):
+    """Another process is writing to this decision repository."""
+
+
+class IdentityError(ServiceError):
+    """The person running the command cannot be identified."""
+
+
 class RepositoryUnreadable(ServiceError):
     """One or more record files cannot be parsed; they must be fixed first."""
 

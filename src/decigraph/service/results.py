@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 
 from decigraph.graph.models import Edge
 from decigraph.graph.validation import ValidationIssue
@@ -30,3 +31,25 @@ class RelatedDecision:
     relation: str
     direction: str  # "outgoing", "incoming" or "undirected"
     label: str      # relation name, or its reverse-query label for incoming edges
+
+
+@dataclass(frozen=True)
+class Participant:
+    """Someone who took part in a decision, with every role they played."""
+
+    label: str
+    kind: str
+    id: str
+    name: str | None
+    roles: tuple[str, ...]
+    first_at: datetime
+    last_at: datetime
+    actions: int
+
+
+@dataclass(frozen=True)
+class ApplicableDecision:
+    """A decision whose scope covers a path, with the pattern that matched."""
+
+    decision: Decision
+    matched: str

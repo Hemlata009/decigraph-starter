@@ -64,6 +64,16 @@ def render_markdown(decision: Decision) -> str:
     lines.append(f"- Components: {', '.join(decision.scope.components) or '—'}")
     lines.append(f"- Paths: {', '.join(decision.scope.paths) or '—'}")
     lines.append(f"- Tags: {', '.join(decision.scope.tags) or '—'}")
+    lines.extend(["", "## People", ""])
+    lines.append(f"- Proposed by: {decision.proposed_by or '—'}")
+    for signoff in decision.approvals:
+        lines.append(f"- Approved by: {signoff.name or signoff.by} on {signoff.at.date().isoformat()}")
+    if decision.decided_by:
+        lines.append(f"- Decided by: {decision.decided_by}")
+    if decision.approval is not None and decision.approval.mode == "agent":
+        lines.append(f"- Confirmed by: {decision.approval.confirmed_by or 'not yet confirmed by a person'}")
+    if decision.review_by is not None:
+        lines.append(f"- Review by: {decision.review_by.isoformat()}")
     lines.extend(["", "---", "_Generated from the YAML frontmatter. Edit frontmatter fields to change the record._", ""])
     return "\n".join(lines)
 

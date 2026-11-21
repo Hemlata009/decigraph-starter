@@ -1,0 +1,397 @@
+"""Review of decision changes between two points in Git history.
+
+Used by the pull-request check: it compares the decision graph on the base with
+the graph after the change and reports what is new, what conflicts, and which
+decisions govern the code that was touched.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from decigraph import gitio
+from decigraph import paths as scope_paths
+from decigraph.graph.merge import MergeAnalyzer
+from decigraph.graph.models import Edge
+from decigraph.graph.validation import GraphValidator
+from decigraph.repositories.markdown import parse_markdown
+from decigraph.schema import Decision
+from decigraph.service.journal import JournalEvent
+
+FAIL_LEVELS = {
+    "never": (),
+    "errors": ("error",),
+    "conflicts": ("error", "conflict"),
+    "warnings": ("error", "conflict", "warning"),
+}
+MARKER = "<!-- decigraph-review -->"
+_TICK = chr(96)
+
+
+@dataclass
+class State:
+    decisions: dict[str, Decision] = field(default_factory=dict)
+    edges: dict[str, Edge] = field(default_factory=dict)
+    events: list[JournalEvent] = field(default_factory=list)
+    unreadable: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Finding:
+    code: str
+    level: str  # "error", "conflict", "warning" or "info"
+    message: str
+    decision_ids: tuple[str, ...] = ()
+    path: str | None = None
+    new: bool = True  # False when the same problem already exists on the base
+
+
+@dataclass(frozen=True)
+class DecisionChange:
+    decision: Decision
+    change: str  # "added", "changed" or "removed"
+    before_status: str | None
+    after_status: str | None
+    by: str
+
+
+@dataclass
+class ReviewReport:
+    base: str
+    head: str
+    findings: list[Finding] = field(default_factory=list)
+    changes: list[DecisionChange] = field(default_factory=list)
+    edges_added: list[Edge] = field(default_factory=list)
+    edges_removed: list[Edge] = field(default_factory=list)
+    governed: list[tuple[str, list[Decision]]] = field(default_factory=list)
+    titles: dict[str, str] = field(default_factory=dict)
+
+    def count(self, level: str, *, new_only: bool = True) -> int:
+        return sum(1 for finding in self.findings if finding.level == level and (finding.new or not new_only))
+
+    def failed(self, fail_on: str = "conflicts") -> bool:
+        levels = FAIL_LEVELS[fail_on]
+        return any(finding.new and finding.level in levels for finding in self.findings)
+
+
+def _kind(relative: str) -> str | None:
+    name = relative.rsplit("/", 1)[-1]
+    if relative.startswith("decisions/") and name.startswith("dec_") and name.endswith(".md"):
+        return "decision"
+    if relative.startswith("graph/edges/") and name.startswith("edge_") and name.endswith(".json"):
+        return "edge"
+    if relative.startswith("journal/") and name.endswith(".json"):
+        return "event"
+    return None
+
+
+def _absorb(state: State, kind: str, shown_path: str, text: str) -> None:
+    stem = shown_path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    try:
+        if kind == "decision":
+            decision = parse_markdown(text)
+            if decision.id != stem:
+                raise ValueError("file name does not match the decision ID")
+            state.decisions[decision.id] = decision
+        elif kind == "edge":
+            edge = Edge.model_validate(json.loads(text))
+            if edge.edge_id != stem:
+                raise ValueError("file name does not match the edge ID")
+            state.edges[edge.edge_id] = edge
+        else:
+            state.events.append(JournalEvent.model_validate(json.loads(text)))
+    except Exception:
+        state.unreadable.append(shown_path)
+
+
+def worktree_state(root: str | Path, directory: str = ".decisions") -> State:
+    """Records as they are on disk; unparseable files are listed, not raised."""
+    state = State()
+    base = Path(root) / directory
+    if not base.is_dir():
+        return state
+    for path in sorted(base.rglob("*")):
+        relative = path.relative_to(base).as_posix()
+        kind = _kind(relative)
+        if kind is None or not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            state.unreadable.append(f"{directory}/{relative}")
+            continue
+        _absorb(state, kind, f"{directory}/{relative}", text)
+    state.events.sort(key=lambda event: (event.timestamp, event.event_id))
+    return state
+
+
+def state_at(root: str | Path, ref: str, directory: str = ".decisions") -> State:
+    """Records as committed at a Git ref."""
+    state = State()
+    listing = gitio.run(root, "ls-tree", "-r", "--name-only", "-z", ref, "--", directory)
+    wanted = [(name, _kind(name[len(directory) + 1:])) for name in listing.split("\0") if name]
+    wanted = [(name, kind) for name, kind in wanted if kind]
+    if not wanted:
+        return state
+    request = "".join(f"{ref}:{name}\n" for name, _ in wanted).encode("utf-8")
+    output = gitio.run_bytes(root, "cat-file", "--batch", stdin=request)
+    position = 0
+    for name, kind in wanted:
+        end = output.index(b"\n", position)
+        header = output[position:end].decode("utf-8", "replace").split(" ")
+        position = end + 1
+        if header[-1] == "missing":
+            state.unreadable.append(name)
+            continue
+        size = int(header[2])
+        body = output[position:position + size]
+        position += size + 1
+        try:
+            text = body.decode("utf-8")
+        except UnicodeDecodeError:
+            state.unreadable.append(name)
+            continue
+        _absorb(state, kind, name, text)
+    state.events.sort(key=lambda event: (event.timestamp, event.event_id))
+    return state
+
+
+def _changed_files(root: str | Path, base_commit: str, head: str | None, directory: str) -> list[str]:
+    try:
+        if head is None:
+            tracked = gitio.run(root, "diff", "--name-only", "-z", base_commit).split("\0")
+            untracked = gitio.run(root, "ls-files", "--others", "--exclude-standard", "-z").split("\0")
+            names = [*tracked, *untracked]
+        else:
+            names = gitio.run(root, "diff", "--name-only", "-z", base_commit, head).split("\0")
+    except gitio.GitError:
+        return []
+    prefix = directory.rstrip("/") + "/"
+    return sorted({name for name in names if name and not name.startswith(prefix)})
+
+
+def _pair_key(finding_ids: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(sorted(finding_ids))
+
+
+def review(root: str | Path, base: str, head: str | None = None, *, directory: str = ".decisions") -> ReviewReport:
+    """Compare the decision graph at "base" with "head" (the working tree when head is None)."""
+    root = Path(root)
+    try:
+        base_commit = gitio.run(root, "merge-base", base, head or "HEAD").strip()
+    except gitio.GitError:
+        # Shallow clones have no common ancestor to find; compare with the base tip instead.
+        base_commit = gitio.run(root, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
+    before = state_at(root, base_commit, directory)
+    after = state_at(root, head, directory) if head else worktree_state(root, directory)
+    report = ReviewReport(base=base, head=head or "working tree")
+    report.titles = {identifier: decision.title for identifier, decision in {**before.decisions, **after.decisions}.items()}
+
+    known_unreadable = set(before.unreadable)
+    for path in after.unreadable:
+        report.findings.append(Finding(
+            "unreadable_record", "error",
+            f"{path} cannot be read as a decision record. If it contains merge conflict markers, resolve them.",
+            path=path, new=path not in known_unreadable))
+
+    # Who made each change: the newest journal event added by this change.
+    old_event_ids = {event.event_id for event in before.events}
+    new_events = [event for event in after.events if event.event_id not in old_event_ids]
+    journaled = {(change.record_id, change.after_revision)
+                 for event in new_events for change in event.changes if change.kind == "decision"}
+
+    def last_actor(decision_id: str) -> str:
+        for event in reversed(new_events):
+            if decision_id in event.decision_ids:
+                return event.actor.display()
+        return "unknown"
+
+    touched: set[str] = set()
+    for identifier, decision in sorted(after.decisions.items(), key=lambda item: item[1].created_at):
+        previous = before.decisions.get(identifier)
+        if previous is None:
+            report.changes.append(DecisionChange(decision, "added", None, decision.status, last_actor(identifier)))
+        elif previous != decision:
+            report.changes.append(DecisionChange(decision, "changed", previous.status, decision.status,
+                                                 last_actor(identifier)))
+        else:
+            continue
+        touched.add(identifier)
+        if (identifier, decision.revision) not in journaled:
+            report.findings.append(Finding(
+                "unjournaled_change", "warning",
+                f"'{decision.title}' was changed without a journal entry, so there is no record of who did it. "
+                "Change decisions through decigraph, not by editing the files.",
+                (identifier,), f"{directory}/decisions/{identifier}.md"))
+    for identifier, decision in before.decisions.items():
+        if identifier not in after.decisions:
+            report.changes.append(DecisionChange(decision, "removed", decision.status, None, "unknown"))
+            report.findings.append(Finding(
+                "decision_removed", "warning",
+                f"'{decision.title}' was deleted. Deprecate or supersede decisions instead so their history is kept.",
+                (identifier,)))
+    report.edges_added = [edge for identifier, edge in after.edges.items() if identifier not in before.edges]
+    report.edges_removed = [edge for identifier, edge in before.edges.items() if identifier not in after.edges]
+
+    validator = GraphValidator()
+    before_report = validator.validate(list(before.decisions.values()), list(before.edges.values()))
+    after_analysis = MergeAnalyzer(validator).analyze(list(after.decisions.values()), list(after.edges.values()))
+    known = {(issue.code, issue.decision_ids, issue.edge_id) for issue in before_report.issues}
+    for issue in after_analysis.validation.errors:
+        message = issue.message
+        if issue.cycle_path:
+            message += ": " + " -> ".join(
+                f"'{report.titles.get(identifier, identifier)}'" for identifier in issue.cycle_path)
+        report.findings.append(Finding(issue.code, "error", message, issue.decision_ids,
+                                       new=(issue.code, issue.decision_ids, issue.edge_id) not in known))
+    for issue in after_analysis.validation.warnings:
+        if issue.code == "unconfirmed_agent_decision" and set(issue.decision_ids) & touched:
+            title = report.titles.get(issue.decision_ids[0], issue.decision_ids[0])
+            report.findings.append(Finding(
+                issue.code, "warning",
+                f"'{title}' was accepted by an AI agent and no person has confirmed it yet", issue.decision_ids))
+
+    before_analysis = MergeAnalyzer(validator).analyze(list(before.decisions.values()), list(before.edges.values()))
+    known_conflicts = {_pair_key(item.decision_ids) for item in before_analysis.findings
+                       if item.code == "accepted_decisions_conflict"}
+    for item in after_analysis.findings:
+        if item.code == "accepted_decisions_conflict":
+            report.findings.append(Finding(item.code, "conflict", item.message, item.decision_ids,
+                                           new=_pair_key(item.decision_ids) not in known_conflicts))
+        elif item.code == "accepted_scope_overlap" and set(item.decision_ids) & touched:
+            report.findings.append(Finding(item.code, "warning", item.message, item.decision_ids))
+
+    for change in report.changes:
+        if change.change != "removed" and change.after_status == "proposed":
+            report.findings.append(Finding(
+                "awaiting_decision", "info",
+                f"'{change.decision.title}' is proposed and still needs a person to accept or reject it",
+                (change.decision.id,)))
+
+    accepted = [decision for decision in after.decisions.values() if decision.status == "accepted"]
+    for name in _changed_files(root, base_commit, head, directory):
+        governing = [decision for decision in accepted
+                     if scope_paths.best_match(decision.scope.paths, name) is not None]
+        if governing:
+            governing.sort(key=lambda decision: decision.title.lower())
+            report.governed.append((name, governing))
+
+    order = {"error": 0, "conflict": 1, "warning": 2, "info": 3}
+    report.findings.sort(key=lambda finding: (order[finding.level], not finding.new, finding.code, finding.decision_ids))
+    return report
+
+
+# ------------------------------------------------------------------ renderers
+
+def _name(report: ReviewReport, identifier: str) -> str:
+    title = report.titles.get(identifier)
+    return f"{title} ({_TICK}{identifier[:12]}{_TICK})" if title else f"{_TICK}{identifier[:12]}{_TICK}"
+
+
+def _cell(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def to_markdown(report: ReviewReport, *, fail_on: str = "conflicts", max_files: int = 30) -> str:
+    errors, conflicts, warnings = (report.count(level) for level in ("error", "conflict", "warning"))
+    failed = report.failed(fail_on)
+    parts = [f"{errors} error{'s' * (errors != 1)}", f"{conflicts} conflict{'s' * (conflicts != 1)}",
+             f"{warnings} warning{'s' * (warnings != 1)}"]
+    lines = [MARKER, "## Decision review", "",
+             f"**{'Failed' if failed else 'Passed'}** — " + ", ".join(parts)
+             + f". Compared {_TICK}{report.base}{_TICK} with {_TICK}{report.head}{_TICK}.", ""]
+
+    conflict_rows = [finding for finding in report.findings if finding.level == "conflict"]
+    if conflict_rows:
+        lines += ["### Conflicting decisions", "", "| Decision | Conflicts with | Introduced here |", "|---|---|---|"]
+        for finding in conflict_rows:
+            left, right = (finding.decision_ids + ("", ""))[:2]
+            lines.append(f"| {_cell(_name(report, left))} | {_cell(_name(report, right))} | {'yes' if finding.new else 'no'} |")
+        lines += ["", "Both decisions are accepted and marked as conflicting. Supersede or deprecate one of them, "
+                      "or remove the conflict link if it no longer applies.", ""]
+
+    problem_rows = [finding for finding in report.findings if finding.level in ("error", "warning")]
+    if problem_rows:
+        lines += ["### Problems", "", "| Level | Problem | Introduced here |", "|---|---|---|"]
+        for finding in problem_rows:
+            lines.append(f"| {finding.level} | {_cell(finding.message)} | {'yes' if finding.new else 'no'} |")
+        lines.append("")
+
+    if report.changes or report.edges_added or report.edges_removed:
+        lines += ["### Decision changes", "", "| Change | Decision | Status | By |", "|---|---|---|---|"]
+        for change in report.changes:
+            if change.change == "added":
+                status = change.after_status
+            elif change.change == "removed":
+                status = f"{change.before_status} → deleted"
+            elif change.before_status != change.after_status:
+                status = f"{change.before_status} → {change.after_status}"
+            else:
+                status = change.after_status
+            lines.append(f"| {change.change} | {_cell(_name(report, change.decision.id))} | {status} | {_cell(change.by)} |")
+        for edge in report.edges_added:
+            lines.append(f"| linked | {_cell(_name(report, edge.source_id))} {edge.relation.value.replace('_', ' ')} "
+                         f"{_cell(_name(report, edge.target_id))} | | {_cell((edge.created_by or '').partition(':')[2])} |")
+        for edge in report.edges_removed:
+            lines.append(f"| unlinked | {_cell(_name(report, edge.source_id))} {edge.relation.value.replace('_', ' ')} "
+                         f"{_cell(_name(report, edge.target_id))} | | |")
+        lines.append("")
+
+    if report.governed:
+        lines += ["### Decisions governing the changed files", "", "| File | Decisions |", "|---|---|"]
+        for name, decisions in report.governed[:max_files]:
+            lines.append(f"| {_TICK}{name}{_TICK} | " + "<br>".join(_cell(_name(report, d.id)) for d in decisions) + " |")
+        if len(report.governed) > max_files:
+            lines.append(f"| … | {len(report.governed) - max_files} more files |")
+        lines += ["", "Check that the change still follows these decisions.", ""]
+
+    waiting = [finding for finding in report.findings if finding.code == "awaiting_decision"]
+    if waiting:
+        lines += ["### Waiting for a person", ""] + [f"- {finding.message}" for finding in waiting] + [""]
+
+    if len(lines) == 5:
+        lines += ["No decision changes, and no accepted decision covers the files changed here.", ""]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _escape(value: str, *, in_property: bool = False) -> str:
+    value = value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    if in_property:
+        value = value.replace(":", "%3A").replace(",", "%2C")
+    return value
+
+
+def to_annotations(report: ReviewReport, *, directory: str = ".decisions") -> str:
+    """GitHub Actions workflow commands, one per new problem."""
+    lines = []
+    for finding in report.findings:
+        if not finding.new or finding.level == "info":
+            continue
+        command = "warning" if finding.level == "warning" else "error"
+        path = finding.path or (f"{directory}/decisions/{finding.decision_ids[0]}.md" if finding.decision_ids else None)
+        properties = [f"title={_escape('Decision ' + finding.level + ': ' + finding.code, in_property=True)}"]
+        if path:
+            properties.insert(0, f"file={_escape(path, in_property=True)}")
+        lines.append(f"::{command} {','.join(properties)}::{_escape(finding.message)}")
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
+def to_json(report: ReviewReport, *, fail_on: str = "conflicts") -> dict:
+    return {
+        "base": report.base,
+        "head": report.head,
+        "failed": report.failed(fail_on),
+        "counts": {level: report.count(level) for level in ("error", "conflict", "warning", "info")},
+        "findings": [{"code": f.code, "level": f.level, "message": f.message, "decision_ids": list(f.decision_ids),
+                      "path": f.path, "new": f.new} for f in report.findings],
+        "changes": [{"id": c.decision.id, "title": c.decision.title, "change": c.change,
+                     "before_status": c.before_status, "after_status": c.after_status, "by": c.by}
+                    for c in report.changes],
+        "edges_added": [{"source_id": e.source_id, "relation": e.relation.value, "target_id": e.target_id}
+                        for e in report.edges_added],
+        "edges_removed": [{"source_id": e.source_id, "relation": e.relation.value, "target_id": e.target_id}
+                          for e in report.edges_removed],
+        "governed": [{"path": name, "decisions": [{"id": d.id, "title": d.title} for d in decisions]}
+                     for name, decisions in report.governed],
+    }

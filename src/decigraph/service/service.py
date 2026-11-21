@@ -1,14 +1,16 @@
 """DecisionService: checked, all-or-nothing, journaled actions on the decision graph."""
 from __future__ import annotations
 
-import threading
-from datetime import datetime
+import dataclasses
+import re
+from datetime import date, datetime
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Any, Callable, Iterable
 
-from decigraph.graph.builder import GraphBuilder
 from pydantic import ValidationError
 
+from decigraph import paths as scope_paths
+from decigraph.graph.builder import GraphBuilder
 from decigraph.graph.models import Edge
 from decigraph.graph.relationships import RelationType, relationship_spec
 from decigraph.graph.repository import JSONEdgeRepository, serialize_edge
@@ -16,23 +18,44 @@ from decigraph.graph.validation import GraphValidator, ValidationIssue, Validati
 from decigraph.repositories.errors import DecisionAlreadyExists, RepositoryError, RevisionConflict
 from decigraph.repositories.filesystem import MarkdownDecisionRepository
 from decigraph.repositories.markdown import render_markdown
-from decigraph.schema import DECISION_ID_PATTERN, SCHEMA_VERSION, Decision, DecisionQuery, utc_now
-from decigraph.service.actors import Actor
-from decigraph.service.errors import GraphRuleViolation, InvalidAction, NotFound, RepositoryUnreadable
+from decigraph.schema import DECISION_ID_PATTERN, SCHEMA_VERSION, Decision, DecisionQuery, Scope, utc_now
+from decigraph.service.actors import Actor, ActorKind
+from decigraph.service.errors import (
+    GraphRuleViolation, InvalidAction, NotFound, PolicyViolation, RepositoryUnreadable,
+)
 from decigraph.service.journal import JournalEvent, JournalRepository, RecordChange, serialize_event
+from decigraph.service.lock import ActionLock
 from decigraph.service.policy import DecisionPolicy
-from decigraph.service.results import ActionResult, RelatedDecision
+from decigraph.service.results import ActionResult, ApplicableDecision, Participant, RelatedDecision
 from decigraph.service.unit_of_work import UnitOfWork
 
 GraphState = tuple[list[Decision], list[Edge]]
+
+_ID_PREFIX = re.compile(r"^(?:dec_)?([0-9a-f]{4,32})$")
+_WORD = re.compile(r"[a-z0-9]+")
+_STOP_WORDS = frozenset(
+    "a an and are as at be by for from how in is it of on or that the this to was we what when which who why with".split())
+# Fields a proposal may still change, and the subset that stays editable once accepted.
+_AMENDABLE = frozenset({"title", "summary", "context", "rationale", "alternatives", "consequences",
+                        "scope", "review_by", "sources"})
+_AMENDABLE_WHEN_ACCEPTED = frozenset({"scope", "review_by"})
+_ROLE_BY_ACTION = {
+    "propose": "proposer", "approve": "approver", "accept": "approver", "reject": "rejecter",
+    "confirm": "confirmer", "supersede": "decider", "deprecate": "retirer", "comment": "commenter",
+    "amend": "editor", "implement": "implementer", "link": "linker", "unlink": "linker",
+}
 
 
 def _issue_key(issue: ValidationIssue) -> tuple:
     return (issue.code, issue.decision_ids, issue.edge_id)
 
 
+def _words(text: str) -> list[str]:
+    return _WORD.findall(text.lower())
+
+
 class DecisionService:
-    """Every caller (MCP server, plugin, CI) goes through this class, never the repositories."""
+    """Every caller (CLI, MCP server, editor, CI) goes through this class, never the repositories."""
 
     def __init__(self, repository_root: str | Path, *, directory_name: str = ".decisions",
                  clock: Callable[[], datetime] = utc_now) -> None:
@@ -44,12 +67,13 @@ class DecisionService:
         self._builder = GraphBuilder(self.repository_root, self.decisions, self.edges, directory_name=directory_name)
         self._validator = GraphValidator()
         self._clock = clock
-        self._lock = threading.RLock()
+        self._lock = ActionLock(self.base_dir)
+        self._policy = DecisionPolicy()
 
     # ------------------------------------------------------------------ lifecycle
 
     def propose(self, decision: Decision, *, actor: Actor) -> ActionResult:
-        """Save a new decision as ``proposed``, whatever status the input carries."""
+        """Save a new decision as proposed, whatever status the input carries."""
         with self._lock:
             before = self._begin("propose", actor)
             if any(existing.id == decision.id for existing in before[0]):
@@ -59,18 +83,31 @@ class DecisionService:
                 **decision.model_dump(mode="python"),
                 "schema_version": SCHEMA_VERSION, "revision": 1, "status": "proposed",
                 "proposed_by": actor.label(), "decided_by": None, "decided_at": None, "approval": None,
-                "created_at": now, "updated_at": now,
+                "approvals": [], "created_at": now, "updated_at": now,
             })
             return self._apply("propose", actor, now, before=before, put_decisions=[proposed])
 
     def accept(self, decision_id: str, *, actor: Actor, expected_revision: int | None = None,
                note: str = "") -> ActionResult:
-        """Accept a proposed decision. An agent's acceptance stays flagged until a human confirms it."""
+        """Accept a proposed decision.
+
+        A person's accept is their approval: the decision becomes accepted once the
+        project's required number of approvals is reached. An agent's accept (when the
+        project allows it) takes effect at once and stays flagged until a human confirms it.
+        """
+        if actor.kind == ActorKind.HUMAN.value:
+            return self._sign_off("accept", decision_id, actor, expected_revision, note)
+
         def changes(current: Decision, now: datetime) -> dict:
             self._require_status("accept", current, {"proposed"})
             return {"status": "accepted", "decided_by": actor.label(), "decided_at": now,
                     "approval": {"mode": actor.kind}}
         return self._change_decision("accept", decision_id, actor, expected_revision, changes, note)
+
+    def approve(self, decision_id: str, *, actor: Actor, expected_revision: int | None = None,
+                note: str = "") -> ActionResult:
+        """Add one person's approval. Humans only."""
+        return self._sign_off("approve", decision_id, actor, expected_revision, note)
 
     def reject(self, decision_id: str, *, actor: Actor, reason: str,
                expected_revision: int | None = None) -> ActionResult:
@@ -103,31 +140,121 @@ class DecisionService:
             return {"approval": {"mode": "agent", "confirmed_by": actor.label(), "confirmed_at": now}}
         return self._change_decision("confirm", decision_id, actor, None, changes, "")
 
-    def supersede(self, old_id: str, new: Decision, *, actor: Actor, note: str = "") -> ActionResult:
-        """Replace an accepted decision with a new one.
+    def supersede(self, old_id: str, new: Decision | str, *, actor: Actor, note: str = "") -> ActionResult:
+        """Replace an accepted decision.
 
-        The new decision, the ``supersedes`` edge and the old decision's status change
-        are written together or not at all. Returns ``decisions == [new, old]``.
+        "new" is either a new Decision (saved as accepted in the same step) or the ID of
+        a decision that is already accepted. The supersedes edge and the old decision's
+        status change are written together or not at all. Returns decisions == [new, old].
         """
         with self._lock:
             before = self._begin("supersede", actor)
             old = self._require(before[0], old_id)
             self._require_status("supersede", old, {"accepted"})
-            if any(existing.id == new.id for existing in before[0]):
-                raise DecisionAlreadyExists(f"Decision {new.id} already exists")
             now = self._clock()
-            replacement = Decision.model_validate({
-                **new.model_dump(mode="python"),
-                "schema_version": SCHEMA_VERSION, "revision": 1, "status": "accepted",
-                "proposed_by": actor.label(), "decided_by": actor.label(), "decided_at": now,
-                "approval": {"mode": actor.kind}, "created_at": now, "updated_at": now,
-            })
+            if isinstance(new, Decision):
+                if self._policy.required_approvals > 1:
+                    raise PolicyViolation(
+                        f"This project needs {self._policy.required_approvals} approvals: propose the replacement, "
+                        "collect its approvals, then supersede with its ID")
+                if any(existing.id == new.id for existing in before[0]):
+                    raise DecisionAlreadyExists(f"Decision {new.id} already exists")
+                approvals = []
+                if actor.kind == ActorKind.HUMAN.value:
+                    approvals = [{"by": actor.label(), "name": actor.name, "at": now, "note": note}]
+                replacement = Decision.model_validate({
+                    **new.model_dump(mode="python"),
+                    "schema_version": SCHEMA_VERSION, "revision": 1, "status": "accepted",
+                    "proposed_by": actor.label(), "decided_by": actor.label(), "decided_at": now,
+                    "approval": {"mode": actor.kind}, "approvals": approvals,
+                    "created_at": now, "updated_at": now,
+                })
+                written = [replacement]
+            else:
+                replacement = self._require(before[0], new)
+                if replacement.id == old.id:
+                    raise InvalidAction("A decision cannot supersede itself")
+                self._require_status("supersede with", replacement, {"accepted"})
+                written = []
             edge = Edge(source_id=replacement.id, relation=RelationType.SUPERSEDES, target_id=old.id,
                         note=note, created_by=actor.label(), created_at=now)
             self._refuse_cycle(before[1], edge)
             retired = self._revise(old, now, status="superseded")
-            return self._apply("supersede", actor, now, before=before,
-                               put_decisions=[replacement, retired], put_edges=[edge], note=note)
+            result = self._apply("supersede", actor, now, before=before, put_decisions=[*written, retired],
+                                 put_edges=[edge], note=note, about=[replacement.id])
+            return dataclasses.replace(result, decisions=[replacement, retired])
+
+    def amend(self, decision_id: str, *, actor: Actor, expected_revision: int | None = None,
+              note: str = "", **fields: Any) -> ActionResult:
+        """Edit a decision's content.
+
+        A proposal can change freely, but any approvals collected so far are dropped,
+        because people signed the earlier text. An accepted decision is fixed: only its
+        scope and review date can move (use supersede to change what was decided).
+        """
+        unknown = sorted(set(fields) - _AMENDABLE)
+        if unknown or not fields:
+            raise InvalidAction("amend takes one or more of: " + ", ".join(sorted(_AMENDABLE))
+                                + (f" (not {', '.join(unknown)})" if unknown else ""))
+
+        def changes(current: Decision, now: datetime) -> dict:
+            self._require_status("amend", current, {"proposed", "accepted"})
+            if current.status == "accepted" and set(fields) - _AMENDABLE_WHEN_ACCEPTED:
+                raise InvalidAction(
+                    f"Decision {current.id} is accepted; only its scope and review date can change. "
+                    "Use supersede to replace what was decided")
+            update = {key: (value.model_dump(mode="python") if isinstance(value, Scope) else value)
+                      for key, value in fields.items()}
+            if current.status == "proposed" and set(fields) - _AMENDABLE_WHEN_ACCEPTED:
+                update["approvals"] = []
+            return update
+
+        with self._lock:
+            before = self._begin("amend", actor)
+            had_approvals = len(self._require(before[0], decision_id).approvals)
+            result = self._change_decision("amend", decision_id, actor, expected_revision, changes, note)
+            if had_approvals and not result.decisions[0].approvals:
+                result.warnings.append(ValidationIssue(
+                    "approvals_reset", "warning",
+                    f"The text changed, so {had_approvals} earlier approval(s) were dropped and must be given again",
+                    (result.decisions[0].id,)))
+            return result
+
+    def implement(self, decision_id: str, *, actor: Actor, commits: Iterable[str] = (),
+                  pull_requests: Iterable[str] = (), status: str | None = None,
+                  notes: str | None = None) -> ActionResult:
+        """Record the commits and pull requests that carry out a decision."""
+        with self._lock:
+            before = self._begin("implement", actor)
+            current = self._require(before[0], decision_id)
+            self._require_status("implement", current, {"proposed", "accepted"})
+            existing = current.implementation
+            merged = {
+                "status": status or (existing.status if existing.status != "not_started" or not (commits or pull_requests)
+                                     else "in_progress"),
+                "commits": list(dict.fromkeys([*existing.commits, *[c.strip() for c in commits if c and c.strip()]])),
+                "pull_requests": list(dict.fromkeys(
+                    [*existing.pull_requests, *[p.strip() for p in pull_requests if p and p.strip()]])),
+                "notes": existing.notes if notes is None else notes,
+            }
+            now = self._clock()
+            try:
+                revised = self._revise(current, now, implementation=merged)
+            except ValidationError as error:
+                raise InvalidAction(f"Invalid implementation details: {error.errors()[0]['msg']}") from None
+            if revised.implementation == existing:
+                return ActionResult(action="implement", decisions=[current], edges=[], removed_edges=[],
+                                    event=None, warnings=[])
+            return self._apply("implement", actor, now, before=before, put_decisions=[revised])
+
+    def comment(self, decision_id: str, *, actor: Actor, text: str) -> ActionResult:
+        """Add a remark to a decision's history without changing the decision."""
+        if not isinstance(text, str) or not text.strip():
+            raise InvalidAction("A comment needs some text")
+        with self._lock:
+            before = self._begin("comment", actor)
+            current = self._require(before[0], decision_id)
+            return self._apply("comment", actor, self._clock(), before=before, note=text.strip(), about=[current.id])
 
     # -------------------------------------------------------------- relationships
 
@@ -157,6 +284,7 @@ class DecisionService:
         with self._lock:
             before = self._begin("unlink", actor)
             relation = self._linkable_relation(relation)
+            source_id, target_id = (self._expand(before[0], value) for value in (source_id, target_id))
             try:
                 edge_id = Edge.create(source_id, relation, target_id).edge_id
             except ValidationError:
@@ -172,23 +300,45 @@ class DecisionService:
         decisions, _ = self._load()
         return self._require(decisions, decision_id)
 
-    def search(self, text: str | None = None, query: DecisionQuery | None = None) -> list[Decision]:
-        """Decisions matching the filters and the text, newest first.
+    def list(self, query: DecisionQuery | None = None) -> list[Decision]:
+        return self.search(query=query)
 
-        ``text`` is a case-insensitive substring match over title, summary, context
-        and rationale. The limit is applied last, after every filter.
+    def search(self, text: str | None = None, query: DecisionQuery | None = None) -> list[Decision]:
+        """Decisions matching the filters, best text match first.
+
+        The text is split into words; a decision matches when any of them starts a word
+        in its title, summary, context, rationale, alternatives, consequences or scope.
+        Ranking: more matched words, then matches in more important fields, then newest.
+        Without text the order is newest first. The limit is applied last.
         """
         query = query or DecisionQuery()
-        needle = (text or "").strip().lower()
+        words = _words(text or "")
+        tokens = [word for word in words if word not in _STOP_WORDS] or words
         decisions, _ = self._load()
-        matches = [
-            decision for decision in decisions
-            if self._matches_query(decision, query) and (not needle or any(
-                needle in field.lower()
-                for field in (decision.title, decision.summary, decision.context, decision.rationale)))
-        ]
-        matches.sort(key=lambda decision: decision.updated_at, reverse=True)
-        return matches[:query.limit]
+        ranked = []
+        for decision in decisions:
+            if not self._matches_query(decision, query):
+                continue
+            matched, score = self._text_score(decision, tokens) if tokens else (0, 0)
+            if tokens and not matched:
+                continue
+            ranked.append((matched, score, decision.updated_at, decision))
+        ranked.sort(key=lambda item: item[:3], reverse=True)
+        return [item[3] for item in ranked[:query.limit]]
+
+    def applicable(self, path: str, *, statuses: Iterable[str] = ("accepted",)) -> list[ApplicableDecision]:
+        """Decisions whose scope covers this file or folder, most specific first."""
+        wanted = set(statuses)
+        decisions, _ = self._load()
+        found = []
+        for decision in decisions:
+            if decision.status not in wanted:
+                continue
+            matched = scope_paths.best_match(decision.scope.paths, path)
+            if matched is not None:
+                found.append(ApplicableDecision(decision=decision, matched=matched))
+        found.sort(key=lambda item: (scope_paths.specificity(item.matched), item.decision.updated_at), reverse=True)
+        return found
 
     def related(self, decision_id: str, *, relation: RelationType | str | None = None,
                 direction: str = "both") -> list[RelatedDecision]:
@@ -197,7 +347,7 @@ class DecisionService:
             raise ValueError("direction must be 'outgoing', 'incoming' or 'both'")
         wanted = None if relation is None else RelationType(relation)
         decisions, edges = self._load()
-        self._require(decisions, decision_id)
+        decision_id = self._require(decisions, decision_id).id
         by_id = {decision.id: decision for decision in decisions}
         found: list[RelatedDecision] = []
         for edge in edges:
@@ -222,18 +372,107 @@ class DecisionService:
     def history(self, decision_id: str) -> list[JournalEvent]:
         """Every journaled action that touched this decision, oldest first."""
         decisions, _ = self._load()
-        self._require(decisions, decision_id)
+        decision_id = self._require(decisions, decision_id).id
         return [event for event in self.journal.list_all() if decision_id in event.decision_ids]
 
-    def validate(self) -> ValidationReport:
-        """Check the whole graph as it is on disk right now."""
-        return self._validator.validate(*self._load())
+    def participants(self, decision_id: str) -> list[Participant]:
+        """Everyone involved in a decision and the roles they played, earliest first.
+
+        The person an agent was working for is listed too, with the role "sponsor".
+        """
+        return self.people(self.history(decision_id))
+
+    @staticmethod
+    def people(events: Iterable[JournalEvent]) -> list[Participant]:
+        """Participants worked out from a list of journal events."""
+        seen: dict[str, dict] = {}
+
+        def note(label: str, kind: str, identifier: str, name: str | None, role: str, when: datetime) -> None:
+            entry = seen.setdefault(label, {"kind": kind, "id": identifier, "name": name, "roles": set(),
+                                            "first": when, "last": when, "actions": 0})
+            entry["roles"].add(role)
+            entry["name"] = entry["name"] or name
+            entry["first"], entry["last"] = min(entry["first"], when), max(entry["last"], when)
+            entry["actions"] += 1
+
+        for event in events:
+            actor = event.actor
+            note(actor.label(), actor.kind, actor.id, actor.name,
+                 _ROLE_BY_ACTION.get(event.action, event.action), event.timestamp)
+            if actor.kind == ActorKind.AGENT.value and actor.on_behalf_of:
+                note(f"human:{actor.on_behalf_of}", "human", actor.on_behalf_of, None, "sponsor", event.timestamp)
+        people = [Participant(label=label, kind=entry["kind"], id=entry["id"], name=entry["name"],
+                              roles=tuple(sorted(entry["roles"])), first_at=entry["first"], last_at=entry["last"],
+                              actions=entry["actions"])
+                  for label, entry in seen.items()]
+        people.sort(key=lambda person: (person.first_at, person.label))
+        return people
+
+    def resolve(self, reference: str) -> str:
+        """The full ID for a full ID or a unique prefix of one (with or without dec_)."""
+        return self.get(reference).id
+
+    def policy(self) -> DecisionPolicy:
+        return DecisionPolicy.load(self.base_dir)
+
+    def validate(self, *, check_files: bool = False) -> ValidationReport:
+        """Check the whole graph as it is on disk right now.
+
+        "check_files" adds warnings that depend on today's date and on the working
+        tree: decisions past their review date, and scope paths that no longer exist.
+        """
+        decisions, edges = self._load()
+        report = self._validator.validate(decisions, edges)
+        if check_files:
+            report.issues.extend(self._freshness_issues(decisions, self._clock().date()))
+            report.issues.sort(key=lambda item: (item.severity, item.code, item.edge_id or "", item.decision_ids))
+        return report
 
     # -------------------------------------------------------------------- helpers
 
+    def _freshness_issues(self, decisions: list[Decision], today: date) -> list[ValidationIssue]:
+        issues = []
+        for decision in decisions:
+            if decision.status != "accepted":
+                continue
+            if decision.review_by is not None and decision.review_by < today:
+                issues.append(ValidationIssue(
+                    "review_overdue", "warning",
+                    f"Decision '{decision.title}' was due for review on {decision.review_by.isoformat()}",
+                    (decision.id,)))
+            missing = [pattern for pattern in decision.scope.paths
+                       if not scope_paths.is_glob(pattern) and scope_paths.normalize(pattern) not in ("", ".")
+                       and not (self.repository_root / scope_paths.normalize(pattern)).exists()]
+            if missing:
+                issues.append(ValidationIssue(
+                    "scope_path_missing", "warning",
+                    f"Decision '{decision.title}' covers paths that no longer exist: {', '.join(missing)}",
+                    (decision.id,)))
+        return issues
+
+    @staticmethod
+    def _text_score(decision: Decision, tokens: list[str]) -> tuple[int, int]:
+        fields = (
+            (5, decision.title),
+            (4, " ".join([*decision.scope.tags, *decision.scope.components])),
+            (3, decision.summary),
+            (2, " ".join(decision.scope.paths)),
+            (1, " ".join([decision.context, decision.rationale, *decision.consequences,
+                          *[f"{option.name} {option.description} {option.rejected_reason}"
+                            for option in decision.alternatives]])),
+        )
+        indexed = [(weight, _words(text)) for weight, text in fields]
+        matched = score = 0
+        for token in tokens:
+            best = max((weight for weight, words in indexed if any(word.startswith(token) for word in words)),
+                       default=0)
+            if best:
+                matched += 1
+                score += best
+        return matched, score
+
     @staticmethod
     def _matches_query(decision: Decision, query: DecisionQuery) -> bool:
-        """Same filter rules as MarkdownDecisionRepository.list."""
         if query.statuses and decision.status not in {getattr(s, "value", s) for s in query.statuses}:
             return False
         if query.tags and not set(query.tags).issubset(decision.scope.tags):
@@ -241,15 +480,18 @@ class DecisionService:
         if query.component and query.component not in decision.scope.components:
             return False
         if query.path:
-            wanted = query.path.rstrip("/")
-            if not any(path == wanted or path.startswith(wanted + "/") or wanted.startswith(path.rstrip("/") + "/")
-                       for path in decision.scope.paths):
+            wanted = scope_paths.normalize(query.path)
+            # Either the decision covers the path asked about, or it lives below that folder.
+            if not any(scope_paths.covers(pattern, wanted)
+                       or scope_paths.normalize(pattern).startswith(wanted + "/")
+                       for pattern in decision.scope.paths):
                 return False
         return True
 
     def _begin(self, action: str, actor: Actor) -> GraphState:
         """Start of every write action: permission check, then a full, strict load."""
-        DecisionPolicy.load(self.base_dir).check(action, actor)
+        self._policy = DecisionPolicy.load(self.base_dir)
+        self._policy.check(action, actor)
         return self._load()
 
     def _load(self) -> GraphState:
@@ -278,19 +520,66 @@ class DecisionService:
         return decisions, edges
 
     @staticmethod
-    def _require(decisions: Iterable[Decision], decision_id: str) -> Decision:
-        if isinstance(decision_id, str) and DECISION_ID_PATTERN.fullmatch(decision_id):
-            for decision in decisions:
-                if decision.id == decision_id:
-                    return decision
-        raise NotFound(f"Decision {decision_id!r} does not exist")
+    def _require(decisions: Iterable[Decision], reference: str) -> Decision:
+        """Look up by full ID, or by a unique prefix of at least four hex characters."""
+        if isinstance(reference, str):
+            reference = reference.strip()
+            if DECISION_ID_PATTERN.fullmatch(reference):
+                for decision in decisions:
+                    if decision.id == reference:
+                        return decision
+            elif (prefix := _ID_PREFIX.fullmatch(reference)) is not None:
+                start = "dec_" + prefix.group(1)
+                matches = [decision for decision in decisions if decision.id.startswith(start)]
+                if len(matches) == 1:
+                    return matches[0]
+                if len(matches) > 1:
+                    raise InvalidAction(
+                        f"{reference!r} matches {len(matches)} decisions; use more characters: "
+                        + ", ".join(sorted(decision.short_id for decision in matches)[:5]))
+        raise NotFound(f"Decision {reference!r} does not exist")
+
+    def _expand(self, decisions: Iterable[Decision], reference: str) -> str:
+        """Full ID when the reference names a known decision; otherwise the text as given."""
+        try:
+            return self._require(decisions, reference).id
+        except NotFound:
+            return reference
+
+    def _sign_off(self, action: str, decision_id: str, actor: Actor, expected_revision: int | None,
+                  note: str) -> ActionResult:
+        """A person approves; the decision is accepted once enough people have."""
+        def changes(current: Decision, now: datetime) -> dict:
+            self._require_status(action, current, {"proposed"})
+            if any(signoff.by == actor.label() for signoff in current.approvals):
+                raise InvalidAction(f"{actor.id} has already approved decision {current.id}")
+            if not self._policy.allow_self_approval and current.proposed_by == actor.label():
+                raise PolicyViolation(
+                    "This project does not let people approve their own proposals (allow_self_approval is false)")
+            approvals = [*[signoff.model_dump(mode="python") for signoff in current.approvals],
+                         {"by": actor.label(), "name": actor.name, "at": now, "note": note}]
+            if len(approvals) < self._policy.required_approvals:
+                return {"approvals": approvals}
+            return {"approvals": approvals, "status": "accepted", "decided_by": actor.label(),
+                    "decided_at": now, "approval": {"mode": "human"}}
+
+        with self._lock:
+            result = self._change_decision(action, decision_id, actor, expected_revision, changes, note)
+            decision = result.decisions[0]
+            if decision.status == "proposed":
+                needed = self._policy.required_approvals
+                result.warnings.append(ValidationIssue(
+                    "awaiting_approvals", "warning",
+                    f"{len(decision.approvals)} of {needed} approvals recorded; the decision stays proposed",
+                    (decision.id,)))
+            return result
 
     def _change_decision(self, action: str, decision_id: str, actor: Actor, expected_revision: int | None,
                          changes: Callable[[Decision, datetime], dict], note: str) -> ActionResult:
         """Shared shape of every single-decision action.
 
         Checks run in a fixed order: permission, load, existence, revision, then the
-        action's own state rules (inside ``changes``, which raises InvalidAction).
+        action's own state rules (inside "changes", which raises InvalidAction).
         """
         with self._lock:
             before = self._begin(action, actor)
@@ -299,7 +588,13 @@ class DecisionService:
                 raise RevisionConflict(
                     f"Decision {current.id} revision mismatch; current={current.revision}, expected={expected_revision}")
             now = self._clock()
-            revised = self._revise(current, now, **changes(current, now))
+            update = changes(current, now)
+            try:
+                revised = self._revise(current, now, **update)
+            except ValidationError as error:
+                first = error.errors()[0]
+                where = ".".join(str(part) for part in first["loc"])
+                raise InvalidAction(f"Invalid value for {where or 'decision'}: {first['msg']}") from None
             return self._apply(action, actor, now, before=before, put_decisions=[revised], note=note)
 
     @staticmethod
@@ -348,8 +643,11 @@ class DecisionService:
 
     def _apply(self, action: str, actor: Actor, now: datetime, *, before: GraphState,
                put_decisions: Iterable[Decision] = (), put_edges: Iterable[Edge] = (),
-               remove_edges: Iterable[Edge] = (), note: str = "") -> ActionResult:
-        """The one write path: check the proposed state, then commit records + journal together."""
+               remove_edges: Iterable[Edge] = (), note: str = "", about: Iterable[str] = ()) -> ActionResult:
+        """The one write path: check the proposed state, then commit records + journal together.
+
+        "about" names decisions the action concerns without changing them.
+        """
         put_decisions, put_edges, remove_edges = list(put_decisions), list(put_edges), list(remove_edges)
         old_decisions = {decision.id: decision for decision in before[0]}
         old_edges = {edge.edge_id: edge for edge in before[1]}
@@ -387,7 +685,7 @@ class DecisionService:
 
         touched_edges = [*put_edges, *remove_edges]
         decision_ids = list(dict.fromkeys(
-            [decision.id for decision in put_decisions]
+            [decision.id for decision in put_decisions] + list(about)
             + [endpoint for edge in touched_edges for endpoint in (edge.source_id, edge.target_id)]))
         event = JournalEvent(
             timestamp=now, actor=actor, action=action, decision_ids=decision_ids,

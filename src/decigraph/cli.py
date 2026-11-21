@@ -1,0 +1,620 @@
+"""The decigraph command line: git-style commands over the Decision Service."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import webbrowser
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any, Callable
+
+from decigraph import __version__, export, gitio, review as review_module, serialize, trace
+from decigraph.identity import current_actor
+from decigraph.repositories.errors import RepositoryError
+from decigraph.schema import Alternative, Decision, DecisionQuery, Scope
+from decigraph.service import DecisionService, ServiceError
+from decigraph.service.policy import CONFIG_FILENAME
+
+DIRECTORY = ".decisions"
+RELATIONS = ("depends_on", "conflicts_with", "related_to")
+STATUSES = ("proposed", "accepted", "rejected", "deprecated", "superseded")
+
+_CONFIG_TEMPLATE = """# DeciGraph settings for this repository.
+
+# May an AI agent accept a decision on its own? Its decisions stay flagged
+# until a person confirms them.
+allow_agent_accept: {allow_agent_accept}
+
+# How many people must approve a proposal before it is accepted.
+required_approvals: {required_approvals}
+
+# Who may approve, reject, deprecate, confirm and supersede (Git e-mail addresses).
+# Leave empty to allow everyone.
+approvers: []
+
+# May people approve their own proposals?
+allow_self_approval: true
+"""
+_IGNORE = "graph/index/\n.lock\n*.tmp\n"
+
+
+class CliError(Exception):
+    """A problem to report to the user without a traceback."""
+
+
+# ------------------------------------------------------------------ helpers
+
+def find_root(explicit: str | None) -> Path:
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    configured = os.environ.get("DECIGRAPH_ROOT") or os.environ.get("CLAUDE_PROJECT_DIR")
+    start = Path(configured).expanduser() if configured else Path.cwd()
+    return (gitio.repository_root(start) or start).resolve()
+
+
+def open_service(args: argparse.Namespace) -> DecisionService:
+    root = find_root(args.root)
+    if not (root / DIRECTORY).is_dir():
+        raise CliError(f"No decisions in {root} yet. Run: decigraph init")
+    return DecisionService(root)
+
+
+def when(value: str | datetime | None) -> str:
+    if value is None:
+        return ""
+    moment = datetime.fromisoformat(value) if isinstance(value, str) else value
+    return moment.strftime("%Y-%m-%d %H:%M")
+
+
+def person(label: str | None) -> str:
+    if not label:
+        return "—"
+    kind, _, identifier = label.partition(":")
+    return f"{identifier} (agent)" if kind == "agent" else identifier or label
+
+
+def emit(args: argparse.Namespace, data: Any, text: str) -> None:
+    if args.json:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+    elif text:
+        print(text)
+
+
+def decision_row(item: dict) -> str:
+    flag = "  (agent, unconfirmed)" if item.get("needs_human_confirmation") else ""
+    return f"{item['short_id']}  {item['status']:<10}  {item['title']}{flag}"
+
+
+def report_result(args: argparse.Namespace, result, done: str) -> None:
+    data = serialize.result(result)
+    lines = [done if result.event is not None else "Nothing to change."]
+    lines += [f"  {decision_row(item)}" for item in data["decisions"]]
+    lines += [f"  warning: {warning['message']}" for warning in data["warnings"]]
+    emit(args, data, "\n".join(lines))
+
+
+def split_path_and_line(target: str) -> tuple[str, int | None]:
+    path, separator, tail = target.rpartition(":")
+    if separator and tail.isdigit() and path:
+        return path, int(tail)
+    return target, None
+
+
+def build_scope(args: argparse.Namespace) -> Scope:
+    return Scope(paths=args.path or [], components=args.component or [], tags=args.tag or [])
+
+
+def parse_alternatives(values: list[str] | None) -> list[Alternative]:
+    options = []
+    for value in values or []:
+        name, _, reason = value.partition("::")
+        options.append(Alternative(name=name.strip(), rejected_reason=reason.strip()))
+    return options
+
+
+def decision_from_args(args: argparse.Namespace) -> Decision:
+    if getattr(args, "from_json", None):
+        text = sys.stdin.read() if args.from_json == "-" else Path(args.from_json).read_text(encoding="utf-8")
+        payload = json.loads(text)
+        if not isinstance(payload, dict):
+            raise CliError("The JSON input must be one object with at least title and summary")
+        return Decision.model_validate(payload)
+    if not args.title or not args.summary:
+        raise CliError("--title and --summary are required (or pass --from-json)")
+    return Decision(
+        title=args.title, summary=args.summary, context=args.context or "", rationale=args.rationale or "",
+        alternatives=parse_alternatives(args.alternative), consequences=args.consequence or [],
+        scope=build_scope(args), review_by=date.fromisoformat(args.review_by) if args.review_by else None,
+    )
+
+
+# ----------------------------------------------------------------- commands
+
+def cmd_init(args: argparse.Namespace) -> None:
+    root = find_root(args.root)
+    base = root / DIRECTORY
+    existed = base.is_dir()
+    DecisionService(root)
+    config = base / CONFIG_FILENAME
+    if not config.exists():
+        config.write_text(_CONFIG_TEMPLATE.format(
+            allow_agent_accept="false" if args.no_agent_accept else "true",
+            required_approvals=args.required_approvals), encoding="utf-8", newline="\n")
+    ignore = base / ".gitignore"
+    if not ignore.exists():
+        ignore.write_text(_IGNORE, encoding="utf-8", newline="\n")
+    text = (f"{'Already set up' if existed else 'Created'}: {base}\n"
+            "Next:\n"
+            '  decigraph propose --title "..." --summary "..." --path src/area\n'
+            "  git add .decisions && git commit -m \"Start recording decisions\"")
+    emit(args, {"root": str(root), "created": not existed}, text)
+
+
+def cmd_whoami(args: argparse.Namespace) -> None:
+    actor = current_actor(find_root(args.root), agent_id=args.as_agent)
+    emit(args, actor.model_dump(mode="json"), f"{actor.label()}  {actor.display()}")
+
+
+def cmd_propose(args: argparse.Namespace) -> None:
+    service = open_service(args)
+    actor = current_actor(service.repository_root, agent_id=args.as_agent)
+    result = service.propose(decision_from_args(args), actor=actor)
+    report_result(args, result, "Proposed.")
+
+
+def cmd_list(args: argparse.Namespace) -> None:
+    service = open_service(args)
+    query = DecisionQuery(statuses=set(args.status) if args.status else None, tags=args.tag or [],
+                          component=args.component, path=args.path, limit=args.limit)
+    found = [serialize.brief(decision) for decision in service.search(getattr(args, "text", None), query)]
+    emit(args, {"decisions": found}, "\n".join(decision_row(item) for item in found) or "No decisions match.")
+
+
+def cmd_show(args: argparse.Namespace) -> None:
+    service = open_service(args)
+    decision = service.get(args.id)
+    related = [serialize.related(item) for item in service.related(decision.id)]
+    history = [serialize.event(item) for item in service.history(decision.id)]
+    people = [serialize.participant(item) for item in service.participants(decision.id)]
+    data = {"decision": serialize.full(decision), "related": related, "history": history, "people": people}
+    needed = service.policy().required_approvals
+    lines = [f"{decision.title}", f"{decision.id}  {decision.status}  revision {decision.revision}", "",
+             decision.summary]
+    for heading, body in (("Context", decision.context), ("Rationale", decision.rationale)):
+        if body:
+            lines += ["", f"{heading}:", f"  {body}"]
+    if decision.alternatives:
+        lines += ["", "Alternatives considered:"]
+        lines += [f"  - {option.name}" + (f": {option.rejected_reason}" if option.rejected_reason else "")
+                  for option in decision.alternatives]
+    if decision.consequences:
+        lines += ["", "Consequences:"] + [f"  - {item}" for item in decision.consequences]
+    scope = decision.scope
+    if scope.paths or scope.components or scope.tags:
+        lines += ["", "Scope:"]
+        lines += [f"  {name}: {', '.join(values)}" for name, values in
+                  (("paths", scope.paths), ("components", scope.components), ("tags", scope.tags)) if values]
+    lines += ["", "People:"]
+    lines += [f"  {item['name'] or item['id']}{' (agent)' if item['kind'] == 'agent' else ''} — {', '.join(item['roles'])}"
+              for item in people] or ["  —"]
+    if decision.status == "proposed":
+        lines.append(f"  approvals: {len(decision.approvals)} of {needed}")
+    if data["decision"].get("approval") and decision.approval.mode == "agent":
+        lines.append(f"  confirmed by a person: {person(decision.approval.confirmed_by) if decision.approval.confirmed_by else 'not yet'}")
+    if decision.review_by:
+        lines.append(f"  review by: {decision.review_by.isoformat()}")
+    if related:
+        lines += ["", "Related:"]
+        lines += [f"  {item['label'].replace('_', ' ')}: {item['decision']['title']} ({item['decision']['short_id']})"
+                  for item in related]
+    if decision.implementation.commits or decision.implementation.pull_requests:
+        lines += ["", f"Implementation ({decision.implementation.status}):"]
+        lines += [f"  commit {commit}" for commit in decision.implementation.commits]
+        lines += [f"  pull request {number}" for number in decision.implementation.pull_requests]
+    lines += ["", "History:"]
+    lines += [f"  {when(item['at'])}  {item['action']:<10} {person(item['actor'])}"
+              + (f"  — {item['note']}" if item["note"] else "") for item in history]
+    emit(args, data, "\n".join(lines))
+
+
+def _single(name: str, done: str, call: Callable) -> Callable[[argparse.Namespace], None]:
+    def handler(args: argparse.Namespace) -> None:
+        service = open_service(args)
+        actor = current_actor(service.repository_root, agent_id=args.as_agent)
+        report_result(args, call(service, args, actor), done)
+    handler.__name__ = f"cmd_{name}"
+    return handler
+
+
+cmd_accept = _single("accept", "Recorded.", lambda s, a, actor: s.accept(a.id, actor=actor, note=a.note or ""))
+cmd_approve = _single("approve", "Approval recorded.", lambda s, a, actor: s.approve(a.id, actor=actor, note=a.note or ""))
+cmd_reject = _single("reject", "Rejected.", lambda s, a, actor: s.reject(a.id, actor=actor, reason=a.reason))
+cmd_deprecate = _single("deprecate", "Deprecated.", lambda s, a, actor: s.deprecate(a.id, actor=actor, reason=a.reason))
+cmd_confirm = _single("confirm", "Confirmed.", lambda s, a, actor: s.confirm(a.id, actor=actor))
+cmd_comment = _single("comment", "Comment added.", lambda s, a, actor: s.comment(a.id, actor=actor, text=a.message))
+cmd_link = _single("link", "Linked.", lambda s, a, actor: s.link(a.source, a.relation, a.target, actor=actor, note=a.note or ""))
+cmd_unlink = _single("unlink", "Unlinked.", lambda s, a, actor: s.unlink(a.source, a.relation, a.target, actor=actor))
+cmd_implement = _single("implement", "Implementation recorded.", lambda s, a, actor: s.implement(
+    a.id, actor=actor, commits=a.commit or [], pull_requests=a.pr or [], status=a.status, notes=a.notes))
+
+
+def cmd_supersede(args: argparse.Namespace) -> None:
+    service = open_service(args)
+    actor = current_actor(service.repository_root, agent_id=args.as_agent)
+    replacement = getattr(args, "with") or decision_from_args(args)
+    report_result(args, service.supersede(args.id, replacement, actor=actor, note=args.note or ""), "Superseded.")
+
+
+def cmd_amend(args: argparse.Namespace) -> None:
+    service = open_service(args)
+    actor = current_actor(service.repository_root, agent_id=args.as_agent)
+    fields: dict[str, Any] = {name: getattr(args, name) for name in ("title", "summary", "context", "rationale")
+                              if getattr(args, name) is not None}
+    if args.alternative is not None:
+        fields["alternatives"] = [option.model_dump() for option in parse_alternatives(args.alternative)]
+    if args.consequence is not None:
+        fields["consequences"] = args.consequence
+    if args.path is not None or args.component is not None or args.tag is not None:
+        current = service.get(args.id).scope
+        fields["scope"] = Scope(paths=current.paths if args.path is None else args.path,
+                                components=current.components if args.component is None else args.component,
+                                tags=current.tags if args.tag is None else args.tag)
+    if args.review_by is not None:
+        fields["review_by"] = date.fromisoformat(args.review_by) if args.review_by else None
+    if not fields:
+        raise CliError("Nothing to amend: pass at least one field to change")
+    report_result(args, service.amend(args.id, actor=actor, note=args.note or "", **fields), "Amended.")
+
+
+def cmd_log(args: argparse.Namespace) -> None:
+    service = open_service(args)
+    events = service.history(args.id) if args.id else service.journal.list_all()
+    decisions, _ = service._load()
+    titles = {decision.id: decision.title for decision in decisions}
+    items = [serialize.event(item) for item in events][-args.limit:]
+    lines = []
+    for item in reversed(items):
+        about = ", ".join(titles.get(identifier, identifier[:12]) for identifier in item["decision_ids"][:2])
+        lines.append(f"{when(item['at'])}  {item['action']:<10} {person(item['actor']):<32} {about}"
+                     + (f"  — {item['note']}" if item["note"] else ""))
+    emit(args, {"events": items}, "\n".join(lines) or "No history yet.")
+
+
+def cmd_who(args: argparse.Namespace) -> None:
+    service = open_service(args)
+    people = [serialize.participant(item) for item in service.participants(args.id)]
+    lines = [f"{item['name'] or item['id']:<32} {'agent' if item['kind'] == 'agent' else 'person':<7} "
+             f"{', '.join(item['roles'])}  ({when(item['first_at'])})" for item in people]
+    emit(args, {"people": people}, "\n".join(lines) or "Nobody yet.")
+
+
+def cmd_why(args: argparse.Namespace) -> None:
+    service = open_service(args)
+    path, line = split_path_and_line(args.target)
+    found = trace.trace_file(service, path)
+    if line is None:
+        data = serialize.file_trace(found)
+        lines = [found.path]
+        if not found.tracked:
+            lines.append("  (not committed yet, so only path-level decisions are known)")
+        lines.append("  Decisions covering this file:")
+        lines += [f"    {decision_row(item)}  [{item['matched']}]" for item in data["file_decisions"]] or ["    none"]
+        if data["segments"]:
+            lines.append("  Decisions behind specific lines:")
+            for item in data["segments"]:
+                span = f"{item['start']}" if item["start"] == item["end"] else f"{item['start']}-{item['end']}"
+                names = "; ".join(d["title"] for d in item["decisions"]) or ", ".join(item["unresolved"])
+                lines.append(f"    lines {span:<9} {(item['commit'] or 'uncommitted')[:8]}  {names}")
+        emit(args, data, "\n".join(lines))
+        return
+    data = serialize.line_trace(found, line)
+    lines = [f"{found.path}:{line}"]
+    commit = data["commit"]
+    if commit and commit["commit"]:
+        lines.append(f"  Last changed by {commit['commit'][:8]} ({commit['author']}, {when(commit['date'])}): {commit['summary']}")
+    elif commit:
+        lines.append("  This line is not committed yet.")
+    lines.append("  Decisions behind this line:")
+    lines += [f"    {decision_row(item)}" for item in data["line_decisions"]] or ["    none recorded on the commit"]
+    lines.append("  Decisions covering this file:")
+    lines += [f"    {decision_row(item)}  [{item['matched']}]" for item in data["file_decisions"]] or ["    none"]
+    emit(args, data, "\n".join(lines))
+
+
+def cmd_validate(args: argparse.Namespace) -> None:
+    service = open_service(args)
+    report = service.validate(check_files=True)
+    from decigraph.graph.merge import MergeAnalyzer
+    findings = MergeAnalyzer().analyze(*service._load()).findings
+    conflicts = [item for item in findings if item.code == "accepted_decisions_conflict"]
+    overlaps = [item for item in findings if item.code == "accepted_scope_overlap"]
+    shown = [*report.issues, *conflicts, *(overlaps if args.overlaps else [])]
+    data = {"valid": report.is_valid, "issues": [serialize.issue(item) for item in shown]}
+    lines = [f"{item.severity:<8} {item.code}: {item.message}" for item in shown]
+    lines.append("The decision graph is valid." if report.is_valid else "The decision graph has errors.")
+    emit(args, data, "\n".join(lines))
+    if not report.is_valid or (args.strict and shown):
+        raise SystemExit(1)
+
+
+def cmd_status(args: argparse.Namespace) -> None:
+    service = open_service(args)
+    root = service.repository_root
+    try:
+        me = current_actor(root, agent_id=args.as_agent)
+    except ServiceError:
+        me = None
+    decisions, edges = service._load()
+    policy = service.policy()
+    counts = {status: sum(1 for decision in decisions if decision.status == status) for status in STATUSES}
+    proposed = [decision for decision in decisions if decision.status == "proposed"]
+    waiting_for_me = [decision for decision in proposed
+                      if me is not None and me.kind == "human" and policy.is_approver(me)
+                      and all(signoff.by != me.label() for signoff in decision.approvals)]
+    unconfirmed = [decision for decision in decisions if serialize.brief(decision)["needs_human_confirmation"]]
+    report = service.validate(check_files=True)
+    from decigraph.graph.merge import MergeAnalyzer
+    conflicts = [item for item in MergeAnalyzer().analyze(decisions, edges).findings
+                 if item.code == "accepted_decisions_conflict"]
+    problems = [*[item for item in report.issues if item.code != "unconfirmed_agent_decision"], *conflicts]
+    data = {
+        "you": me.label() if me else None,
+        "counts": counts,
+        "required_approvals": policy.required_approvals,
+        "awaiting_your_approval": [serialize.brief(decision) for decision in waiting_for_me],
+        "proposed": [serialize.brief(decision) for decision in proposed],
+        "awaiting_human_confirmation": [serialize.brief(decision) for decision in unconfirmed],
+        "problems": [serialize.issue(item) for item in problems],
+    }
+    lines = [f"You are {me.label()}" if me else "You are not identified (set git user.email)",
+             "Decisions: " + ", ".join(f"{count} {status}" for status, count in counts.items() if count) or "none"]
+    def proposal_row(decision: Decision) -> str:
+        return f"  {decision_row(serialize.brief(decision))}  ({len(decision.approvals)} of {policy.required_approvals} approvals)"
+
+    if waiting_for_me:
+        lines += ["", "Waiting for your approval:"] + [proposal_row(d) for d in waiting_for_me]
+    others = [decision for decision in proposed if decision not in waiting_for_me]
+    if others:
+        lines += ["", "Waiting for other people:"] + [proposal_row(d) for d in others]
+    if unconfirmed:
+        lines += ["", "Accepted by an agent, not confirmed by a person:"]
+        lines += [f"  {decision_row(serialize.brief(d))}" for d in unconfirmed]
+    if problems:
+        lines += ["", "Problems:"] + [f"  {item.severity}: {item.message}" for item in problems]
+    emit(args, data, "\n".join(lines))
+
+
+def cmd_review(args: argparse.Namespace) -> None:
+    root = find_root(args.root)
+    if not gitio.is_repository(root):
+        raise CliError(f"{root} is not a Git repository")
+    report = review_module.review(root, args.base, args.head)
+    markdown = review_module.to_markdown(report, fail_on=args.fail_on)
+    if args.markdown_out:
+        Path(args.markdown_out).write_text(markdown, encoding="utf-8", newline="\n")
+    if args.json or args.format == "json":
+        print(json.dumps(review_module.to_json(report, fail_on=args.fail_on), ensure_ascii=False, indent=2))
+    elif args.format == "github":
+        sys.stdout.write(review_module.to_annotations(report))
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a", encoding="utf-8", newline="\n") as handle:
+                handle.write(markdown)
+        print(f"Decision review: {report.count('error')} errors, {report.count('conflict')} conflicts, "
+              f"{report.count('warning')} warnings")
+    else:
+        print(markdown, end="")
+    if report.failed(args.fail_on):
+        raise SystemExit(1)
+
+
+def cmd_export(args: argparse.Namespace) -> None:
+    service = open_service(args)
+    if args.format == "madr":
+        written = export.export_madr(service, args.out or "docs/decisions")
+        emit(args, {"files": [str(path) for path in written]}, f"Wrote {len(written)} MADR files to {args.out or 'docs/decisions'}")
+        return
+    content = (json.dumps(export.graph_payload(service), ensure_ascii=False, indent=2) + "\n"
+               if args.format == "json" else export.to_html(service))
+    if args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(content, encoding="utf-8", newline="\n")
+        emit(args, {"file": args.out}, f"Wrote {args.out}")
+    else:
+        sys.stdout.write(content)
+
+
+def cmd_graph(args: argparse.Namespace) -> None:
+    service = open_service(args)
+    out = Path(args.out) if args.out else service.base_dir / "graph" / "index" / "graph.html"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(export.to_html(service), encoding="utf-8", newline="\n")
+    if not args.no_open:
+        webbrowser.open(out.resolve().as_uri())
+    emit(args, {"file": str(out)}, f"Wrote {out}")
+
+
+def cmd_hook(args: argparse.Namespace) -> None:
+    from decigraph import agent_hooks
+    raise SystemExit(agent_hooks.run(args.event, sys.stdin.read() if not sys.stdin.isatty() else ""))
+
+
+def cmd_mcp(args: argparse.Namespace) -> None:
+    try:
+        from decigraph import mcp_server
+    except ImportError as error:
+        raise CliError(f'The MCP server needs an extra package ({error.name}). Install with: pip install "decigraph-core[mcp]"') from None
+    if args.root:
+        os.environ["DECIGRAPH_ROOT"] = args.root
+    mcp_server.main()
+
+
+# ------------------------------------------------------------------- parser
+
+def build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--root", help="repository folder (default: the Git repository you are in)")
+    common.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    common.add_argument("--as-agent", metavar="ID", help="act as this AI agent instead of as yourself")
+
+    parser = argparse.ArgumentParser(prog="decigraph", description="Record, trace and review engineering decisions.")
+    parser.add_argument("--version", action="version", version=f"decigraph {__version__}")
+    commands = parser.add_subparsers(dest="command", metavar="<command>")
+
+    def add(name: str, handler: Callable, help_text: str, aliases: tuple[str, ...] = ()) -> argparse.ArgumentParser:
+        sub = commands.add_parser(name, parents=[common], help=help_text, description=help_text, aliases=list(aliases))
+        sub.set_defaults(handler=handler)
+        return sub
+
+    def content_flags(sub: argparse.ArgumentParser, *, optional_lists: bool = False) -> None:
+        default = None if optional_lists else []
+        sub.add_argument("--title")
+        sub.add_argument("--summary")
+        sub.add_argument("--context")
+        sub.add_argument("--rationale")
+        sub.add_argument("--alternative", action="append", default=default, metavar="NAME::WHY-NOT")
+        sub.add_argument("--consequence", action="append", default=default)
+        sub.add_argument("--path", action="append", default=default, help="file, folder or glob this decision governs")
+        sub.add_argument("--component", action="append", default=default)
+        sub.add_argument("--tag", action="append", default=default)
+        sub.add_argument("--review-by", metavar="YYYY-MM-DD")
+
+    sub = add("init", cmd_init, "Start recording decisions in this repository")
+    sub.add_argument("--required-approvals", type=int, default=1)
+    sub.add_argument("--no-agent-accept", action="store_true", help="agents may only propose")
+
+    add("whoami", cmd_whoami, "Show who decigraph thinks you are")
+
+    sub = add("propose", cmd_propose, "Propose a new decision")
+    content_flags(sub)
+    sub.add_argument("--from-json", metavar="FILE", help="read the decision from a JSON file (- for stdin)")
+
+    for name, aliases in (("list", ("ls",)), ("search", ())):
+        sub = add(name, cmd_list, "List decisions" if name == "list" else "Search decisions by text", aliases)
+        if name == "search":
+            sub.add_argument("text")
+        sub.add_argument("--status", action="append", choices=STATUSES)
+        sub.add_argument("--path")
+        sub.add_argument("--component")
+        sub.add_argument("--tag", action="append")
+        sub.add_argument("--limit", type=int, default=100)
+
+    add("show", cmd_show, "Show one decision with its people, links and history").add_argument("id")
+
+    for name, handler, help_text in (
+        ("accept", cmd_accept, "Accept a proposed decision (counts as your approval)"),
+        ("approve", cmd_approve, "Add your approval to a proposed decision"),
+    ):
+        sub = add(name, handler, help_text)
+        sub.add_argument("id")
+        sub.add_argument("--note", "-m")
+    for name, handler, help_text in (
+        ("reject", cmd_reject, "Reject a proposed decision"),
+        ("deprecate", cmd_deprecate, "Retire a decision that no longer applies"),
+    ):
+        sub = add(name, handler, help_text)
+        sub.add_argument("id")
+        sub.add_argument("--reason", "-m", required=True)
+    add("confirm", cmd_confirm, "Confirm a decision that an AI agent accepted").add_argument("id")
+
+    sub = add("supersede", cmd_supersede, "Replace an accepted decision with a new one")
+    sub.add_argument("id", help="the decision being replaced")
+    sub.add_argument("--with", metavar="ID", help="an accepted decision that replaces it")
+    content_flags(sub)
+    sub.add_argument("--from-json", metavar="FILE")
+    sub.add_argument("--note", "-m")
+
+    sub = add("amend", cmd_amend, "Edit a proposal (or the scope and review date of an accepted decision)")
+    sub.add_argument("id")
+    content_flags(sub, optional_lists=True)
+    sub.add_argument("--note", "-m")
+
+    sub = add("comment", cmd_comment, "Add a remark to a decision's history")
+    sub.add_argument("id")
+    sub.add_argument("--message", "-m", required=True)
+
+    for name, handler, help_text in (("link", cmd_link, "Relate two decisions"),
+                                     ("unlink", cmd_unlink, "Remove a relationship")):
+        sub = add(name, handler, help_text)
+        sub.add_argument("source")
+        sub.add_argument("relation", choices=RELATIONS)
+        sub.add_argument("target")
+        if name == "link":
+            sub.add_argument("--note", "-m")
+
+    sub = add("implement", cmd_implement, "Record the commits and pull requests that carry out a decision")
+    sub.add_argument("id")
+    sub.add_argument("--commit", action="append")
+    sub.add_argument("--pr", action="append")
+    sub.add_argument("--status", choices=("not_started", "in_progress", "implemented", "blocked"))
+    sub.add_argument("--notes")
+
+    sub = add("log", cmd_log, "Show the history of one decision or of all of them")
+    sub.add_argument("id", nargs="?")
+    sub.add_argument("--limit", type=int, default=50)
+
+    add("who", cmd_who, "Show everyone involved in a decision").add_argument("id")
+
+    sub = add("why", cmd_why, "Show the decisions behind a file or one line: decigraph why src/app.py:42", ("blame",))
+    sub.add_argument("target", metavar="PATH[:LINE]")
+
+    sub = add("validate", cmd_validate, "Check the decision graph for errors")
+    sub.add_argument("--strict", action="store_true", help="fail on warnings too")
+    sub.add_argument("--overlaps", action="store_true", help="also list accepted decisions with overlapping scope")
+
+    add("status", cmd_status, "Show what needs attention")
+
+    for name in ("review", "diff"):
+        sub = add(name, cmd_review, "Review decision changes against a base branch" if name == "review"
+                  else "Show decision changes against a base branch without failing")
+        sub.add_argument("--base", required=(name == "review")) if name == "review" else sub.add_argument("base")
+        if name == "review":
+            sub.add_argument("--head", help="commit to review (default: the working tree)")
+            sub.add_argument("--format", choices=("markdown", "github", "json"), default="markdown")
+            sub.add_argument("--fail-on", choices=tuple(review_module.FAIL_LEVELS), default="conflicts")
+            sub.add_argument("--markdown-out", metavar="FILE", help="also write the Markdown report here")
+        else:
+            sub.add_argument("head", nargs="?")
+            sub.set_defaults(format="markdown", fail_on="never", markdown_out=None)
+
+    sub = add("export", cmd_export, "Export decisions as MADR files, JSON or a standalone HTML graph")
+    sub.add_argument("format", choices=("madr", "json", "html"))
+    sub.add_argument("--out", "-o")
+
+    sub = add("graph", cmd_graph, "Open the decision graph in your browser")
+    sub.add_argument("--out", "-o")
+    sub.add_argument("--no-open", action="store_true")
+
+    sub = add("hook", cmd_hook, "Called by coding-agent hooks; not for direct use")
+    sub.add_argument("event", choices=("session-start", "pre-edit"))
+
+    add("mcp", cmd_mcp, "Run the MCP server for coding agents (stdio)")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "handler", None):
+        parser.print_help()
+        return 2
+    try:
+        args.handler(args)
+    except SystemExit as stop:
+        return int(stop.code or 0)
+    except (CliError, ServiceError, RepositoryError, gitio.GitError, ValueError) as error:
+        message = str(error).strip() or error.__class__.__name__
+        if getattr(args, "json", False):
+            print(json.dumps({"error": message, "type": error.__class__.__name__}))
+        else:
+            print(f"error: {message}", file=sys.stderr)
+        return 1
+    except BrokenPipeError:
+        return 0
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Annotated
 
 import yaml
-from pydantic import StrictBool, ValidationError
+from pydantic import Field, StrictBool, StrictInt, ValidationError
 
 from decigraph.schema import StrictModel
 from decigraph.service.actors import Actor, ActorKind
@@ -12,13 +13,18 @@ from decigraph.service.errors import InvalidConfig, PolicyViolation
 
 CONFIG_FILENAME = "config.yaml"
 
-_OPEN_TO_ALL = frozenset({"propose", "link", "unlink"})
-_HUMAN_ONLY = frozenset({"reject", "deprecate", "confirm"})
+_OPEN_TO_ALL = frozenset({"propose", "link", "unlink", "comment", "amend", "implement"})
+_HUMAN_ONLY = frozenset({"approve", "reject", "deprecate", "confirm"})
 _AGENT_IF_ALLOWED = frozenset({"accept", "supersede"})
+# Actions that decide something; ``approvers`` restricts who may take them.
+_DECIDING = _HUMAN_ONLY | _AGENT_IF_ALLOWED
 
 
 class DecisionPolicy(StrictModel):
     allow_agent_accept: StrictBool = True
+    required_approvals: Annotated[StrictInt, Field(ge=1, le=20)] = 1
+    approvers: list[str] = Field(default_factory=list)
+    allow_self_approval: StrictBool = True
 
     @classmethod
     def load(cls, base_dir: Path) -> "DecisionPolicy":
@@ -36,13 +42,26 @@ class DecisionPolicy(StrictModel):
         except (yaml.YAMLError, ValidationError, ValueError, OSError) as exc:
             raise InvalidConfig(f"Invalid settings in {path}: {exc}") from exc
 
+    def is_approver(self, actor: Actor) -> bool:
+        if not self.approvers:
+            return True
+        return actor.id.lower() in {entry.strip().lower() for entry in self.approvers}
+
     def check(self, action: str, actor: Actor) -> None:
         """Raise PolicyViolation if ``actor`` may not perform ``action``."""
         if action not in _OPEN_TO_ALL | _HUMAN_ONLY | _AGENT_IF_ALLOWED:
             raise ValueError(f"unknown action: {action}")
-        if actor.kind == ActorKind.HUMAN.value or action in _OPEN_TO_ALL:
+        if action in _OPEN_TO_ALL:
+            return
+        if actor.kind == ActorKind.HUMAN.value:
+            if action in _DECIDING and not self.is_approver(actor):
+                raise PolicyViolation(
+                    f"{actor.id} is not listed under approvers in {CONFIG_FILENAME}, so cannot {action} decisions")
             return
         if action in _HUMAN_ONLY:
             raise PolicyViolation(f"Only a human may {action} a decision; {actor.label()} is an agent")
         if not self.allow_agent_accept:
             raise PolicyViolation(f"Agents may not {action} decisions in this project (allow_agent_accept is false)")
+        if self.required_approvals > 1:
+            raise PolicyViolation(
+                f"This project needs {self.required_approvals} human approvals, so an agent cannot {action} a decision")

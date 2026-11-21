@@ -1,4 +1,4 @@
-"""Canonical DeciGraph decision schema (v1.2).
+"""Canonical DeciGraph decision schema (v1.3).
 
 Decision records are nodes. Relationships are stored separately as edge records
 under ``.decisions/graph/edges``.
@@ -7,15 +7,15 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from enum import Enum
 from typing import Annotated, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-SCHEMA_VERSION = "1.2"
+SCHEMA_VERSION = "1.3"
 # Older versions that can still be read; they are upgraded to SCHEMA_VERSION in memory.
-READABLE_SCHEMA_VERSIONS = frozenset({"1.1", "1.2"})
+READABLE_SCHEMA_VERSIONS = frozenset({"1.1", "1.2", "1.3"})
 DECISION_ID_PATTERN = re.compile(r"^dec_[0-9a-f]{32}$")
 
 
@@ -120,6 +120,22 @@ class Approval(StrictModel):
         return self
 
 
+class Signoff(StrictModel):
+    """One person's approval of a proposed decision."""
+
+    by: Annotated[str, Field(min_length=1)]
+    name: str | None = None
+    at: datetime
+    note: str = ""
+
+    @field_validator("at")
+    @classmethod
+    def require_timezone_aware(cls, value: datetime) -> datetime:
+        if value.tzinfo is None:
+            raise ValueError("at must include a timezone")
+        return value
+
+
 class Decision(StrictModel):
     schema_version: str = SCHEMA_VERSION
     id: str = Field(default_factory=lambda: f"dec_{uuid.uuid4().hex}")
@@ -136,6 +152,8 @@ class Decision(StrictModel):
     decided_by: str | None = None
     decided_at: datetime | None = None
     approval: Approval | None = None
+    approvals: list[Signoff] = Field(default_factory=list)
+    review_by: date | None = None
     sources: list[SourceReference] = Field(default_factory=list)
     implementation: Implementation = Field(default_factory=Implementation)
     created_at: datetime = Field(default_factory=utc_now)
@@ -176,7 +194,14 @@ class Decision(StrictModel):
                 raise ValueError(f"decided_at is required when status is {self.status}")
         if self.updated_at < self.created_at:
             raise ValueError("updated_at cannot be earlier than created_at")
+        signers = [signoff.by for signoff in self.approvals]
+        if len(signers) != len(set(signers)):
+            raise ValueError("a person can approve a decision only once")
         return self
+
+    @property
+    def short_id(self) -> str:
+        return self.id[:12]
 
     def to_frontmatter(self) -> dict:
         return self.model_dump(mode="json")

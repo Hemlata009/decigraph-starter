@@ -17,15 +17,23 @@ class ActorKind(str, Enum):
 class Actor(StrictModel):
     kind: ActorKind
     id: Annotated[str, Field(min_length=1, max_length=120, pattern=r"^[^\s:]+$")]
+    name: Annotated[str, Field(max_length=160)] | None = None
+    # For an agent: the person whose session it is acting in.
+    on_behalf_of: Annotated[str, Field(max_length=120, pattern=r"^[^\s:]+$")] | None = None
 
     def label(self) -> str:
         """Stable text form stored in records, e.g. ``agent:claude-code``."""
         return f"{self.kind}:{self.id}"
 
-    @classmethod
-    def human(cls, id: str) -> "Actor":
-        return cls(kind=ActorKind.HUMAN, id=id)
+    def display(self) -> str:
+        if self.kind == ActorKind.AGENT.value and self.on_behalf_of:
+            return f"{self.id} (for {self.on_behalf_of})"
+        return self.name or self.id
 
     @classmethod
-    def agent(cls, id: str) -> "Actor":
-        return cls(kind=ActorKind.AGENT, id=id)
+    def human(cls, id: str, name: str | None = None) -> "Actor":
+        return cls(kind=ActorKind.HUMAN, id=id, name=name or None)
+
+    @classmethod
+    def agent(cls, id: str, on_behalf_of: str | None = None) -> "Actor":
+        return cls(kind=ActorKind.AGENT, id=id, on_behalf_of=on_behalf_of or None)

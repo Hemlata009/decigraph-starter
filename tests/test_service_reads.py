@@ -10,7 +10,7 @@ def test_search_text_filters_and_order(service, human):
     pg = add(service, human, "Use PostgreSQL", "Relational store", components=["payments"], tags=["db"])
     redis = add(service, human, "Cache with Redis", "Speeds up POSTGRESQL reads", components=["api"], tags=["db", "cache"])
     kafka = add(service, human, "Use Kafka", "Event bus", components=["api"])
-    assert [d.id for d in service.search("postgresql")] == [redis.id, pg.id]          # newest first
+    assert [d.id for d in service.search("postgresql")] == [pg.id, redis.id]          # title match outranks summary match
     assert [d.id for d in service.search("postgresql", DecisionQuery(component="api"))] == [redis.id]
     assert [d.id for d in service.search(query=DecisionQuery(tags=["db", "cache"]))] == [redis.id]
     assert {d.id for d in service.search()} == {pg.id, redis.id, kafka.id}

@@ -28,7 +28,7 @@ def repo_snapshot(root) -> dict[str, bytes]:
     return {
         p.relative_to(base).as_posix(): p.read_bytes()
         for p in sorted(base.rglob("*"))
-        if p.is_file() and p.relative_to(base).as_posix() != "graph/index/graph.json"
+        if p.is_file() and p.relative_to(base).as_posix() not in ("graph/index/graph.json", ".lock")
     }
 
 
@@ -51,3 +51,31 @@ def service(tmp_path):
     ticks = count()
     start = datetime(2026, 11, 18, 10, 0, tzinfo=timezone.utc)
     return DecisionService(tmp_path, clock=lambda: start + timedelta(seconds=next(ticks)))
+
+
+# --- Git-backed fixtures ---------------------------------------------------------
+import subprocess
+
+
+def git(root, *args, author=None):
+    """Run git in a test repository; ``author`` is (name, email) for a commit by someone else."""
+    env = None
+    if author:
+        import os
+        env = {**os.environ, "GIT_AUTHOR_NAME": author[0], "GIT_AUTHOR_EMAIL": author[1],
+               "GIT_COMMITTER_NAME": author[0], "GIT_COMMITTER_EMAIL": author[1]}
+    done = subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True, env=env)
+    return done.stdout
+
+
+@pytest.fixture
+def git_repo(tmp_path, monkeypatch):
+    """An empty Git repository owned by Asha, with no agent or identity overrides in the environment."""
+    for name in ("DECIGRAPH_ACTOR", "DECIGRAPH_ACTOR_NAME", "DECIGRAPH_AGENT", "DECIGRAPH_ROOT",
+                 "CLAUDE_PROJECT_DIR", "CLAUDECODE", "CURSOR_AGENT", "GITHUB_STEP_SUMMARY"):
+        monkeypatch.delenv(name, raising=False)
+    git(tmp_path, "init", "-q", "-b", "main")
+    git(tmp_path, "config", "user.email", "asha@example.com")
+    git(tmp_path, "config", "user.name", "Asha Rao")
+    git(tmp_path, "config", "commit.gpgsign", "false")
+    return tmp_path

@@ -8,13 +8,17 @@ def test_decision_has_stable_decigraph_id():
     item = decision("Use PostgreSQL")
     assert item.id.startswith("dec_") and len(item.id) == 36
 
-def test_decision_schema_v12():
-    assert decision("A valid title").schema_version == "1.2"
-    assert SCHEMA_VERSION == "1.2"
+def test_decision_schema_v13():
+    assert decision("A valid title").schema_version == "1.3"
+    assert SCHEMA_VERSION == "1.3"
 
 def test_schema_11_payload_loads_and_is_upgraded():
     item = Decision.model_validate({"schema_version": "1.1", "title": "Old record", "summary": "S"})
-    assert item.schema_version == "1.2" and item.approval is None
+    assert item.schema_version == "1.3" and item.approval is None and item.approvals == []
+
+def test_schema_12_payload_loads_and_is_upgraded():
+    item = Decision.model_validate({"schema_version": "1.2", "title": "Old record", "summary": "S"})
+    assert item.schema_version == "1.3"
 
 def test_schema_10_payload_is_rejected():
     with pytest.raises(ValidationError):
