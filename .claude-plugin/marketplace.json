@@ -1,0 +1,13 @@
+{
+  "name": "decigraph",
+  "owner": {
+    "name": "DeciGraph"
+  },
+  "plugins": [
+    {
+      "name": "decigraph",
+      "source": "./",
+      "description": "Record, trace and review engineering decisions next to the code they govern."
+    }
+  ]
+}

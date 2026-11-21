@@ -1,0 +1,30 @@
+{
+  "name": "decigraph",
+  "version": "1.0.0",
+  "description": "Git for decisions: your agent looks up the decisions that govern the code it is about to change, and records new ones with who decided and why.",
+  "author": {
+    "name": "DeciGraph"
+  },
+  "repository": "https://github.com/Hemlata009/decigraph-starter",
+  "license": "MIT",
+  "keywords": [
+    "decisions",
+    "adr",
+    "architecture",
+    "mcp"
+  ],
+  "mcpServers": {
+    "decigraph": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--quiet",
+        "--project",
+        "${CLAUDE_PLUGIN_ROOT}",
+        "--extra",
+        "mcp",
+        "decigraph-mcp"
+      ]
+    }
+  }
+}

@@ -29,12 +29,15 @@ def graph_payload(service: DecisionService) -> dict[str, Any]:
             if identifier in by_decision:
                 by_decision[identifier].append(event)
     report = service.validate(check_files=True)
-    findings = MergeAnalyzer().analyze(decisions, edges).findings
+    # Overlapping scope is normal (several decisions govern one file); only real conflicts are shown.
+    findings = [item for item in MergeAnalyzer().analyze(decisions, edges).findings
+                if item.code == "accepted_decisions_conflict"]
+    names = service.known_names(events)
     nodes = []
     for decision in sorted(decisions, key=lambda item: item.created_at):
         node = serialize.full(decision)
         node["needs_human_confirmation"] = serialize.brief(decision)["needs_human_confirmation"]
-        node["people"] = [serialize.participant(person) for person in service.people(by_decision[decision.id])]
+        node["people"] = [serialize.participant(person) for person in service.people(by_decision[decision.id], names)]
         node["history"] = [serialize.event(event) for event in by_decision[decision.id]]
         nodes.append(node)
     return {

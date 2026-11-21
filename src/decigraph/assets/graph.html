@@ -1,1 +1,462 @@
-<!doctype html><html><body><script>window.DECIGRAPH_DATA = /*__DECIGRAPH_DATA__*/null;</script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Decision graph</title>
+<style>
+:root {
+  color-scheme: light;
+  --surface-1: #fcfcfb; --surface-2: #f3f2ef; --border: #d9d8d3;
+  --text-primary: #0b0b0b; --text-secondary: #52514e; --text-muted: #7a7974;
+  --good: #0ca30c; --warning: #fab219; --critical: #d03b3b; --neutral: #8a8984; --focus: #2a78d6;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --surface-1: #1a1a19; --surface-2: #262624; --border: #45443f;
+    --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #9a998f;
+    --neutral: #8f8e88; --focus: #3987e5;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface-1: #1a1a19; --surface-2: #262624; --border: #45443f;
+  --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #9a998f;
+  --neutral: #8f8e88; --focus: #3987e5;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: var(--surface-1); color: var(--text-primary); display: flex; flex-direction: column; }
+header { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 8px 12px;
+  border-bottom: 1px solid var(--border); }
+header h1 { font-size: 14px; margin: 0 8px 0 0; font-weight: 600; }
+input[type=search] { padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; min-width: 200px;
+  background: var(--surface-1); color: var(--text-primary); font: inherit; }
+button { font: inherit; color: var(--text-primary); background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 6px; padding: 4px 9px; cursor: pointer; }
+button:hover { border-color: var(--text-muted); }
+button[aria-pressed="false"] { opacity: .45; }
+button:focus-visible, input:focus-visible, .node:focus-visible rect { outline: 2px solid var(--focus); outline-offset: 2px; }
+.chip { display: inline-flex; align-items: center; gap: 5px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; }
+.spacer { flex: 1; }
+main { flex: 1; display: flex; min-height: 0; }
+#stage { flex: 1; position: relative; min-width: 0; }
+svg { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+svg.panning { cursor: grabbing; }
+.node { cursor: pointer; }
+.node rect { fill: var(--surface-2); stroke-width: 2; }
+.node .title { fill: var(--text-primary); font-size: 12.5px; font-weight: 600; }
+.node .meta { fill: var(--text-secondary); font-size: 11px; }
+.node .icon { font-size: 13px; font-weight: 700; }
+.node.selected rect { stroke-width: 3.5; }
+.node.dim, .edge.dim { opacity: .14; }
+.node.retired { opacity: .7; }
+.edge path { fill: none; stroke: var(--text-muted); stroke-width: 1.6; }
+.edge .hit { stroke: transparent; stroke-width: 14; }
+.edge.conflicts_with path.line { stroke: var(--critical); stroke-dasharray: 6 4; stroke-width: 2; }
+.edge.supersedes path.line { stroke-dasharray: 2 4; }
+.edge.related_to path.line { stroke-width: 1; }
+.edge-label { fill: var(--text-primary); font-size: 11px; font-weight: 600; paint-order: stroke; stroke: var(--surface-1); stroke-width: 5; pointer-events: none; }
+.edge.hot path.line { stroke-width: 3; }
+#legend { position: absolute; left: 10px; bottom: 10px; background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 8px; padding: 8px 10px; color: var(--text-secondary); font-size: 11.5px; }
+#legend div { display: flex; align-items: center; gap: 8px; margin: 2px 0; }
+#legend svg { width: 34px; height: 10px; cursor: default; flex: none; }
+#zoom { position: absolute; right: 10px; bottom: 10px; display: flex; gap: 4px; }
+#tooltip { position: fixed; pointer-events: none; background: var(--text-primary); color: var(--surface-1);
+  padding: 5px 8px; border-radius: 6px; font-size: 12px; max-width: 320px; display: none; z-index: 5; }
+aside { width: 360px; max-width: 45%; border-left: 1px solid var(--border); overflow: auto; padding: 14px 16px; }
+aside h2 { font-size: 16px; margin: 0 0 6px; }
+aside h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-muted); margin: 16px 0 4px; }
+aside p { margin: 4px 0; white-space: pre-wrap; }
+aside ul { margin: 4px 0; padding-left: 18px; }
+aside .id { color: var(--text-muted); font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; }
+aside .linkish { color: var(--focus); background: none; border: none; padding: 0; text-align: left; cursor: pointer; }
+aside .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+aside .flag { border-left: 3px solid var(--warning); padding: 4px 8px; background: var(--surface-2); margin: 8px 0; }
+aside .flag.error { border-left-color: var(--critical); }
+.timeline li { margin-bottom: 3px; }
+.muted { color: var(--text-muted); }
+#table { flex: 1; overflow: auto; padding: 12px; display: none; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { color: var(--text-secondary); font-weight: 600; position: sticky; top: 0; background: var(--surface-1); }
+tbody tr { cursor: pointer; }
+tbody tr:hover { background: var(--surface-2); }
+#empty { position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+  color: var(--text-secondary); text-align: center; padding: 20px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="heading">Decision graph</h1>
+  <input type="search" id="search" placeholder="Filter by title, path, person…" aria-label="Filter decisions">
+  <span id="filters" role="group" aria-label="Show statuses"></span>
+  <span class="spacer"></span>
+  <button id="problems" hidden></button>
+  <button id="view" aria-pressed="true">List view</button>
+</header>
+<main>
+  <div id="stage">
+    <svg id="svg" role="img" aria-label="Graph of decisions and how they relate">
+      <defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="context-stroke"></path>
+        </marker>
+      </defs>
+      <g id="viewport"><g id="edges"></g><g id="nodes"></g><g id="labels"></g></g>
+    </svg>
+    <div id="empty">No decisions recorded yet.<br>Propose one with <code>decigraph propose</code> or ask your coding agent.</div>
+    <div id="legend" aria-label="Legend"></div>
+    <div id="zoom"><button id="zoom-out" aria-label="Zoom out">−</button><button id="zoom-fit">Fit</button><button id="zoom-in" aria-label="Zoom in">+</button></div>
+  </div>
+  <div id="table"></div>
+  <aside id="panel" aria-live="polite"></aside>
+</main>
+<div id="tooltip" role="tooltip"></div>
+<script>window.DECIGRAPH_DATA = /*__DECIGRAPH_DATA__*/null;</script>
+<script>
+(function () {
+  "use strict";
+  var vscode = typeof acquireVsCodeApi === "function" ? acquireVsCodeApi() : null;
+  var STATUS = {
+    accepted:   { label: "Accepted",   icon: "✓", color: "var(--good)" },
+    proposed:   { label: "Proposed",   icon: "?", color: "var(--warning)", dash: "5 4" },
+    rejected:   { label: "Rejected",   icon: "✕", color: "var(--critical)" },
+    deprecated: { label: "Deprecated", icon: "⊘", color: "var(--neutral)", retired: true },
+    superseded: { label: "Superseded", icon: "↻", color: "var(--neutral)", retired: true, dash: "2 3" }
+  };
+  var RELATION = { depends_on: "depends on", supersedes: "supersedes", conflicts_with: "conflicts with", related_to: "related to" };
+  var W = 210, H = 50, SVGNS = "http://www.w3.org/2000/svg";
+  var data, nodes, edges, byId, state = { selected: null, query: "", hidden: {}, view: "graph", k: 1, x: 0, y: 0 };
+  var $ = function (id) { return document.getElementById(id); };
+
+  function el(tag, attrs, children) {
+    var node = document.createElement(tag);
+    Object.keys(attrs || {}).forEach(function (key) {
+      if (key === "text") node.textContent = attrs[key];
+      else if (key === "onclick") node.addEventListener("click", attrs[key]);
+      else node.setAttribute(key, attrs[key]);
+    });
+    (children || []).forEach(function (child) { if (child) node.appendChild(typeof child === "string" ? document.createTextNode(child) : child); });
+    return node;
+  }
+  function svg(tag, attrs) {
+    var node = document.createElementNS(SVGNS, tag);
+    Object.keys(attrs || {}).forEach(function (key) { if (key === "text") node.textContent = attrs[key]; else node.setAttribute(key, attrs[key]); });
+    return node;
+  }
+  function clip(text, max) { return text.length > max ? text.slice(0, max - 1) + "…" : text; }
+  function day(iso) { return iso ? String(iso).slice(0, 10) : ""; }
+  function who(label) { var s = String(label || ""); var i = s.indexOf(":"); return i < 0 ? s : s.slice(i + 1) + (s.slice(0, i) === "agent" ? " (agent)" : ""); }
+  function post(message) { if (vscode) vscode.postMessage(message); }
+
+  function load(payload) {
+    data = payload || { nodes: [], edges: [], issues: [] };
+    var previous = {};
+    (nodes || []).forEach(function (n) { previous[n.id] = n; });
+    nodes = data.nodes.map(function (d, index) {
+      var old = previous[d.id];
+      var angle = index * 2.399963, radius = 60 + 46 * Math.sqrt(index);
+      return { id: d.id, d: d, x: old ? old.x : Math.cos(angle) * radius * 1.6, y: old ? old.y : Math.sin(angle) * radius, pinned: !!(old && old.pinned), placed: !!old };
+    });
+    byId = {};
+    nodes.forEach(function (n) { byId[n.id] = n; });
+    edges = data.edges.filter(function (e) { return byId[e.source] && byId[e.target]; });
+    if (nodes.some(function (n) { return !n.placed; })) layout();
+    $("heading").textContent = (data.repository ? data.repository + " — " : "") + "decision graph";
+    if (state.selected && !byId[state.selected]) state.selected = null;
+    buildFilters(); buildLegend(); render(); fit(); renderPanel(); renderTable();
+  }
+
+  function layout() {
+    var linked = {};
+    edges.forEach(function (e) { linked[e.source] = linked[e.target] = true; });
+    var core = nodes.filter(function (n) { return linked[n.id]; }), loose = nodes.filter(function (n) { return !linked[n.id]; });
+    var n = core.length, index = {}, i, j, iteration;
+    core.forEach(function (node, position) { index[node.id] = position; });
+    for (iteration = 0; iteration < 360; iteration++) {
+      var cool = 1 - iteration / 360, fx = new Array(n).fill(0), fy = new Array(n).fill(0);
+      for (i = 0; i < n; i++) for (j = i + 1; j < n; j++) {
+        var dx = (core[i].x - core[j].x) / 2.2, dy = core[i].y - core[j].y;
+        var dist = Math.sqrt(dx * dx + dy * dy) || 0.01, push = 15000 / (dist * dist);
+        fx[i] += dx / dist * push * 2.2; fy[i] += dy / dist * push; fx[j] -= dx / dist * push * 2.2; fy[j] -= dy / dist * push;
+      }
+      edges.forEach(function (e) {
+        var a = index[e.source], b = index[e.target];
+        var ex = core[b].x - core[a].x, ey = core[b].y - core[a].y, length = Math.sqrt(ex * ex + ey * ey) || 0.01;
+        var pull = (length - 240) * 0.03;
+        fx[a] += ex / length * pull; fy[a] += ey / length * pull; fx[b] -= ex / length * pull; fy[b] -= ey / length * pull;
+      });
+      for (i = 0; i < n; i++) {
+        if (core[i].pinned) continue;
+        fx[i] -= core[i].x * 0.004; fy[i] -= core[i].y * 0.008;
+        var step = Math.sqrt(fx[i] * fx[i] + fy[i] * fy[i]) || 1, limit = 40 * cool + 0.5;
+        core[i].x += fx[i] / step * Math.min(step, limit); core[i].y += fy[i] / step * Math.min(step, limit);
+      }
+    }
+    separate(core);
+    // Decisions with no links sit in rows under the linked ones, so no line crosses them.
+    var bottom = core.length ? Math.max.apply(null, core.map(function (node) { return node.y; })) + H + 60 : 0;
+    var left = core.length ? Math.min.apply(null, core.map(function (node) { return node.x; })) : 0;
+    var perRow = Math.max(3, Math.ceil(Math.sqrt(loose.length * 2)));
+    loose.forEach(function (node, position) {
+      if (node.pinned) return;
+      node.x = left + (position % perRow) * (W + 40); node.y = bottom + Math.floor(position / perRow) * (H + 30);
+    });
+  }
+
+  function separate(list) {
+    for (var pass = 0; pass < 400; pass++) {
+      var moved = false;
+      for (var i = 0; i < list.length; i++) for (var j = i + 1; j < list.length; j++) {
+        var a = list[i], b = list[j], dx = b.x - a.x, dy = b.y - a.y;
+        var overlapX = W + 44 - Math.abs(dx), overlapY = H + 34 - Math.abs(dy);
+        if (overlapX <= 0 || overlapY <= 0) continue;
+        moved = true;
+        if (overlapX / W < overlapY / H) { var sx = overlapX / 2 * (dx < 0 ? -1 : 1); if (!a.pinned) a.x -= sx; if (!b.pinned) b.x += sx; }
+        else { var sy = overlapY / 2 * (dy < 0 ? -1 : 1); if (!a.pinned) a.y -= sy; if (!b.pinned) b.y += sy; }
+      }
+      if (!moved) break;
+    }
+  }
+
+  function matches(n) {
+    if (state.hidden[n.d.status]) return false;
+    var q = state.query.trim().toLowerCase();
+    if (!q) return true;
+    var d = n.d, scope = d.scope || {};
+    var hay = [d.title, d.summary, d.id, d.status, d.proposed_by, d.decided_by].concat(scope.paths || [], scope.tags || [], scope.components || [],
+      (d.people || []).map(function (p) { return (p.name || "") + " " + p.id; })).join(" ").toLowerCase();
+    return q.split(/\s+/).every(function (word) { return hay.indexOf(word) >= 0; });
+  }
+
+  function border(from, to) {
+    var dx = to.x - from.x, dy = to.y - from.y;
+    if (!dx && !dy) return { x: from.x, y: from.y };
+    var scale = Math.min((W / 2 + 4) / Math.abs(dx || 1e-9), (H / 2 + 4) / Math.abs(dy || 1e-9));
+    return { x: from.x + dx * scale, y: from.y + dy * scale };
+  }
+
+  function render() {
+    var edgeLayer = $("edges"), nodeLayer = $("nodes");
+    var labelLayer = $("labels");
+    edgeLayer.textContent = ""; nodeLayer.textContent = ""; labelLayer.textContent = "";
+    $("empty").style.display = nodes.length ? "none" : "flex";
+    $("legend").style.display = nodes.length ? "" : "none";
+    edges.forEach(function (e) {
+      var a = byId[e.source], b = byId[e.target], start = border(a, b), end = border(b, a);
+      var group = svg("g", { "class": "edge " + e.relation + (matches(a) && matches(b) ? "" : " dim"), "data-edge": e.id });
+      var path = "M" + start.x + "," + start.y + " L" + end.x + "," + end.y;
+      var line = svg("path", { "class": "line", d: path });
+      if (e.directed) line.setAttribute("marker-end", "url(#arrow)");
+      group.appendChild(line);
+      group.appendChild(svg("path", { "class": "hit", d: path }));
+      if (e.relation === "conflicts_with") labelLayer.appendChild(svg("text", { "class": "edge-label", x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 + 4, "text-anchor": "middle", text: "⚠ conflict" }));
+      var tip = a.d.title + " " + RELATION[e.relation] + " " + b.d.title + (e.note ? " — " + e.note : "");
+      group.addEventListener("mousemove", function (event) { showTip(tip, event); group.classList.add("hot"); });
+      group.addEventListener("mouseleave", function () { hideTip(); group.classList.remove("hot"); });
+      edgeLayer.appendChild(group);
+    });
+    nodes.forEach(function (n) {
+      var d = n.d, look = STATUS[d.status] || STATUS.proposed;
+      var group = svg("g", { "class": "node" + (look.retired ? " retired" : "") + (matches(n) ? "" : " dim") + (state.selected === n.id ? " selected" : ""),
+        transform: "translate(" + (n.x - W / 2) + "," + (n.y - H / 2) + ")", tabindex: "0", role: "button", "data-id": n.id,
+        "aria-label": d.title + ", " + look.label + (d.needs_human_confirmation ? ", accepted by an agent and not confirmed" : "") });
+      var rect = svg("rect", { width: W, height: H, rx: 8, stroke: look.color });
+      if (look.dash) rect.setAttribute("stroke-dasharray", look.dash);
+      group.appendChild(rect);
+      group.appendChild(svg("text", { "class": "icon", x: 13, y: 23, fill: "var(--text-primary)", text: look.icon }));
+      group.appendChild(svg("text", { "class": "title", x: 30, y: 22, text: clip(d.title, 27) }));
+      group.appendChild(svg("text", { "class": "meta", x: 30, y: 39, text: look.label + (d.needs_human_confirmation ? " · agent, unconfirmed" : " · " + d.short_id.slice(4)) }));
+      group.addEventListener("click", function (event) { if (!dragged) select(n.id); event.stopPropagation(); });
+      group.addEventListener("keydown", function (event) { if (event.key === "Enter" || event.key === " ") { select(n.id); event.preventDefault(); } });
+      group.addEventListener("mousemove", function (event) { showTip(d.title + " — " + d.summary, event); });
+      group.addEventListener("mouseleave", hideTip);
+      group.addEventListener("pointerdown", function (event) { startDrag(event, n); });
+      nodeLayer.appendChild(group);
+    });
+    applyTransform();
+  }
+
+  function applyTransform() { $("viewport").setAttribute("transform", "translate(" + state.x + "," + state.y + ") scale(" + state.k + ")"); }
+  function fit() {
+    var box = $("svg").getBoundingClientRect();
+    if (!nodes.length || !box.width) { state.k = 1; state.x = box.width / 2; state.y = box.height / 2; applyTransform(); return; }
+    var xs = nodes.map(function (n) { return n.x; }), ys = nodes.map(function (n) { return n.y; });
+    var minX = Math.min.apply(null, xs) - W / 2 - 30, maxX = Math.max.apply(null, xs) + W / 2 + 30;
+    var minY = Math.min.apply(null, ys) - H / 2 - 30, maxY = Math.max.apply(null, ys) + H / 2 + 30;
+    state.k = Math.min(1.4, box.width / (maxX - minX), box.height / (maxY - minY));
+    state.x = box.width / 2 - (minX + maxX) / 2 * state.k; state.y = box.height / 2 - (minY + maxY) / 2 * state.k;
+    applyTransform();
+  }
+  function zoom(factor, cx, cy) {
+    var box = $("svg").getBoundingClientRect();
+    cx = cx === undefined ? box.width / 2 : cx; cy = cy === undefined ? box.height / 2 : cy;
+    var next = Math.max(0.15, Math.min(3, state.k * factor));
+    state.x = cx - (cx - state.x) * next / state.k; state.y = cy - (cy - state.y) * next / state.k; state.k = next;
+    applyTransform();
+  }
+
+  var dragged = false;
+  function startDrag(event, node) {
+    var startX = event.clientX, startY = event.clientY, origin = node ? { x: node.x, y: node.y } : { x: state.x, y: state.y };
+    dragged = false;
+    if (!node) $("svg").classList.add("panning");
+    function move(e) {
+      var dx = e.clientX - startX, dy = e.clientY - startY;
+      if (Math.abs(dx) + Math.abs(dy) > 4) dragged = true;
+      if (!dragged) return;
+      if (node) { node.x = origin.x + dx / state.k; node.y = origin.y + dy / state.k; node.pinned = true; render(); }
+      else { state.x = origin.x + dx; state.y = origin.y + dy; applyTransform(); }
+    }
+    function up() { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); $("svg").classList.remove("panning"); setTimeout(function () { dragged = false; }, 0); }
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+    event.stopPropagation();
+  }
+
+  function showTip(text, event) {
+    var tip = $("tooltip"); tip.textContent = clip(text, 220); tip.style.display = "block";
+    tip.style.left = Math.min(event.clientX + 14, window.innerWidth - 340) + "px"; tip.style.top = event.clientY + 16 + "px";
+  }
+  function hideTip() { $("tooltip").style.display = "none"; }
+
+  function select(id) { hideTip(); state.selected = id; render(); renderPanel(); renderTable(); post({ type: "select", id: id }); }
+
+  function section(panel, title, content) { if (content) { panel.appendChild(el("h3", { text: title })); panel.appendChild(content); } }
+  function list(items, cls) { return items.length ? el("ul", cls ? { "class": cls } : {}, items) : null; }
+
+  function renderPanel() {
+    var panel = $("panel"); panel.textContent = "";
+    var n = state.selected && byId[state.selected];
+    if (!n) {
+      var counts = {};
+      nodes.forEach(function (x) { counts[x.d.status] = (counts[x.d.status] || 0) + 1; });
+      panel.appendChild(el("h2", { text: nodes.length + " decision" + (nodes.length === 1 ? "" : "s") }));
+      panel.appendChild(el("p", { "class": "muted", text: Object.keys(STATUS).filter(function (s) { return counts[s]; }).map(function (s) { return counts[s] + " " + s; }).join(", ") || "Nothing recorded yet." }));
+      panel.appendChild(el("p", { "class": "muted", text: "Select a decision to see why it was made, who was involved and what it governs." }));
+      renderIssues(panel, data.issues || []);
+      return;
+    }
+    var d = n.d, look = STATUS[d.status] || STATUS.proposed, scope = d.scope || {};
+    panel.appendChild(el("h2", { text: d.title }));
+    panel.appendChild(el("div", { "class": "chip" }, [el("span", { "class": "dot", style: "background:" + look.color }), look.icon + " " + look.label + " · revision " + d.revision]));
+    panel.appendChild(el("div", { "class": "id", text: d.id }));
+    if (d.needs_human_confirmation) panel.appendChild(el("div", { "class": "flag", text: "Accepted by an AI agent. No person has confirmed it yet." }));
+    renderIssues(panel, (data.issues || []).filter(function (i) { return (i.decision_ids || []).indexOf(d.id) >= 0 && i.code !== "unconfirmed_agent_decision"; }));
+    if (vscode) {
+      var actions = el("div", { "class": "actions" }, [el("button", { text: "Open record", onclick: function () { post({ type: "openDecision", id: d.id }); } })]);
+      if (d.status === "proposed") {
+        actions.appendChild(el("button", { text: "Accept", onclick: function () { post({ type: "action", action: "accept", id: d.id }); } }));
+        actions.appendChild(el("button", { text: "Reject…", onclick: function () { post({ type: "action", action: "reject", id: d.id }); } }));
+      }
+      if (d.needs_human_confirmation) actions.appendChild(el("button", { text: "Confirm", onclick: function () { post({ type: "action", action: "confirm", id: d.id }); } }));
+      panel.appendChild(actions);
+    }
+    section(panel, "Decision", el("p", { text: d.summary }));
+    if (d.context) section(panel, "Context", el("p", { text: d.context }));
+    if (d.rationale) section(panel, "Why", el("p", { text: d.rationale }));
+    section(panel, "Alternatives rejected", list((d.alternatives || []).map(function (a) { return el("li", { text: a.name + (a.rejected_reason ? " — " + a.rejected_reason : "") }); })));
+    section(panel, "Consequences", list((d.consequences || []).map(function (c) { return el("li", { text: c }); })));
+    section(panel, "Governs", list((scope.paths || []).map(function (p) {
+      return el("li", {}, [vscode ? el("button", { "class": "linkish", text: p, onclick: function () { post({ type: "openPath", path: p }); } }) : el("code", { text: p })]);
+    }).concat((scope.components || []).map(function (c) { return el("li", { text: "component: " + c }); }), (scope.tags || []).map(function (t) { return el("li", { text: "tag: " + t }); }))));
+    var links = edges.filter(function (e) { return e.source === d.id || e.target === d.id; }).map(function (e) {
+      var out = e.source === d.id, other = byId[out ? e.target : e.source];
+      var label = out || !e.directed ? RELATION[e.relation] : (e.relation === "depends_on" ? "needed by" : "superseded by");
+      return el("li", {}, [label + ": ", el("button", { "class": "linkish", text: other.d.title, onclick: function () { select(other.id); } })]);
+    });
+    section(panel, "Related", list(links));
+    var people = (d.people || []).map(function (p) { return el("li", { text: (p.name || p.id) + (p.kind === "agent" ? " (agent)" : "") + " — " + p.roles.join(", ") }); });
+    if (d.status === "proposed" && (d.approvals || []).length) people.push(el("li", { "class": "muted", text: d.approvals.length + " approval(s) so far" }));
+    section(panel, "People", list(people));
+    var impl = d.implementation || {};
+    section(panel, "Implementation", list((impl.commits || []).map(function (c) { return el("li", { text: "commit " + c.slice(0, 10) }); }).concat((impl.pull_requests || []).map(function (p) { return el("li", { text: "pull request " + p }); }))));
+    if (d.review_by) section(panel, "Review by", el("p", { text: d.review_by }));
+    section(panel, "History", list((d.history || []).map(function (h) { return el("li", { text: day(h.at) + "  " + h.action + " by " + (h.actor_name || who(h.actor)) + (h.note ? " — " + h.note : "") }); }), "timeline"));
+  }
+
+  function renderIssues(panel, issues) {
+    issues.forEach(function (issue) {
+      var conflict = issue.code === "accepted_decisions_conflict", serious = conflict || issue.severity === "error";
+      panel.appendChild(el("div", { "class": "flag" + (serious ? " error" : ""), text: (conflict ? "Conflict: " : serious ? "Error: " : "Check: ") + issue.message }));
+    });
+  }
+
+  function renderTable() {
+    var host = $("table"); host.textContent = "";
+    var body = el("tbody", {}, nodes.filter(matches).map(function (n) {
+      var d = n.d, look = STATUS[d.status] || STATUS.proposed;
+      return el("tr", { tabindex: "0", onclick: function () { select(n.id); } }, [
+        el("td", {}, [el("span", { "class": "chip" }, [el("span", { "class": "dot", style: "background:" + look.color }), look.icon + " " + look.label])]),
+        el("td", { text: d.title }), el("td", { text: who(d.decided_by || d.proposed_by) }), el("td", { text: day(d.decided_at || d.created_at) }),
+        el("td", { text: ((d.scope || {}).paths || []).join(", ") })]);
+    }));
+    host.appendChild(el("table", {}, [el("thead", {}, [el("tr", {}, ["Status", "Decision", "By", "Date", "Governs"].map(function (h) { return el("th", { text: h }); }))]), body]));
+  }
+
+  function buildFilters() {
+    var host = $("filters"); host.textContent = "";
+    Object.keys(STATUS).forEach(function (status) {
+      var count = nodes.filter(function (n) { return n.d.status === status; }).length;
+      if (!count) return;
+      var button = el("button", { "class": "chip", "aria-pressed": String(!state.hidden[status]), "data-status": status },
+        [el("span", { "class": "dot", style: "background:" + STATUS[status].color }), STATUS[status].icon + " " + STATUS[status].label + " " + count]);
+      button.addEventListener("click", function () { state.hidden[status] = !state.hidden[status]; buildFilters(); render(); renderTable(); });
+      host.appendChild(button);
+    });
+    var issues = data.issues || [], problems = $("problems");
+    problems.hidden = !issues.length;
+    problems.textContent = issues.length + " thing" + (issues.length === 1 ? "" : "s") + " to check";
+    problems.onclick = function () { state.selected = null; render(); renderPanel(); };
+  }
+
+  function buildLegend() {
+    var host = $("legend"); host.textContent = "";
+    [["depends on", "", true], ["supersedes", "2 4", true], ["conflicts with", "6 4", false, "var(--critical)"], ["related to", "", false, null, 1]].forEach(function (row) {
+      var sample = svg("svg", { viewBox: "0 0 34 10" });
+      var line = svg("path", { d: "M1,5 L" + (row[2] ? 26 : 33) + ",5", stroke: row[3] || "var(--text-muted)", "stroke-width": row[4] || 1.8, fill: "none" });
+      if (row[1]) line.setAttribute("stroke-dasharray", row[1]);
+      sample.appendChild(line);
+      if (row[2]) sample.appendChild(svg("path", { d: "M26,1 L33,5 L26,9 z", fill: "var(--text-muted)" }));
+      host.appendChild(el("div", {}, [sample, row[0]]));
+    });
+  }
+
+  $("search").addEventListener("input", function (event) { state.query = event.target.value; render(); renderTable(); });
+  $("view").addEventListener("click", function () {
+    state.view = state.view === "graph" ? "table" : "graph";
+    $("stage").style.display = state.view === "graph" ? "" : "none";
+    $("table").style.display = state.view === "graph" ? "none" : "block";
+    $("view").textContent = state.view === "graph" ? "List view" : "Graph view";
+    if (state.view === "graph") fit();
+  });
+  $("zoom-in").addEventListener("click", function () { zoom(1.25); });
+  $("zoom-out").addEventListener("click", function () { zoom(0.8); });
+  $("zoom-fit").addEventListener("click", fit);
+  $("svg").addEventListener("wheel", function (event) {
+    event.preventDefault();
+    var box = $("svg").getBoundingClientRect();
+    zoom(event.deltaY < 0 ? 1.1 : 0.9, event.clientX - box.left, event.clientY - box.top);
+  }, { passive: false });
+  $("svg").addEventListener("pointerdown", function (event) { startDrag(event, null); });
+  $("svg").addEventListener("click", function () { if (!dragged && state.selected) { state.selected = null; render(); renderPanel(); renderTable(); } });
+  window.addEventListener("message", function (event) {
+    var message = event.data || {};
+    if (message.type === "data") load(message.payload);
+    if (message.type === "select" && byId[message.id]) { state.selected = message.id; render(); renderPanel(); }
+  });
+  if (vscode) {
+    var sync = function () { document.documentElement.setAttribute("data-theme", document.body.classList.contains("vscode-light") ? "light" : "dark"); };
+    sync(); new MutationObserver(sync).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+  }
+  window.decigraph = { load: load, select: select, state: state };
+  load(window.DECIGRAPH_DATA);
+  if (vscode) post({ type: "ready" });
+})();
+</script>
+</body>
+</html>

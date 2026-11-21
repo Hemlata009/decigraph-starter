@@ -71,7 +71,7 @@ class GraphValidator:
         for decision in decisions:
             approval = decision.approval
             if decision.status == "accepted" and approval is not None and approval.mode == "agent" and approval.confirmed_by is None:
-                report.issues.append(ValidationIssue("unconfirmed_agent_decision", "warning", f"Decision {decision.id} was accepted by an agent and has not been confirmed by a human", (decision.id,)))
+                report.issues.append(ValidationIssue("unconfirmed_agent_decision", "warning", f"Decision '{decision.title}' was accepted by an agent and has not been confirmed by a human", (decision.id,)))
 
         # Run cycle checks separately for each relationship type whose registry
         # explicitly requires a DAG. Historical and dependency graphs are distinct.

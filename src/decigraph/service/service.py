@@ -380,11 +380,22 @@ class DecisionService:
 
         The person an agent was working for is listed too, with the role "sponsor".
         """
-        return self.people(self.history(decision_id))
+        decisions, _ = self._load()
+        decision_id = self._require(decisions, decision_id).id
+        everything = self.journal.list_all()
+        return self.people([event for event in everything if decision_id in event.decision_ids],
+                           self.known_names(everything))
 
     @staticmethod
-    def people(events: Iterable[JournalEvent]) -> list[Participant]:
+    def known_names(events: Iterable[JournalEvent]) -> dict[str, str]:
+        """Display names seen anywhere in the journal, by person ID."""
+        return {event.actor.id: event.actor.name for event in events
+                if event.actor.kind == ActorKind.HUMAN.value and event.actor.name}
+
+    @staticmethod
+    def people(events: Iterable[JournalEvent], names: dict[str, str] | None = None) -> list[Participant]:
         """Participants worked out from a list of journal events."""
+        names = names or {}
         seen: dict[str, dict] = {}
 
         def note(label: str, kind: str, identifier: str, name: str | None, role: str, when: datetime) -> None:
@@ -400,7 +411,8 @@ class DecisionService:
             note(actor.label(), actor.kind, actor.id, actor.name,
                  _ROLE_BY_ACTION.get(event.action, event.action), event.timestamp)
             if actor.kind == ActorKind.AGENT.value and actor.on_behalf_of:
-                note(f"human:{actor.on_behalf_of}", "human", actor.on_behalf_of, None, "sponsor", event.timestamp)
+                note(f"human:{actor.on_behalf_of}", "human", actor.on_behalf_of, names.get(actor.on_behalf_of),
+                     "sponsor", event.timestamp)
         people = [Participant(label=label, kind=entry["kind"], id=entry["id"], name=entry["name"],
                               roles=tuple(sorted(entry["roles"])), first_at=entry["first"], last_at=entry["last"],
                               actions=entry["actions"])
