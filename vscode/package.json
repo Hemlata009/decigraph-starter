@@ -1,0 +1,231 @@
+{
+  "name": "decigraph",
+  "displayName": "DeciGraph",
+  "description": "See the decisions behind every line of code, browse the decision graph, and approve decisions without leaving the editor.",
+  "version": "1.0.0",
+  "publisher": "decigraph",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Hemlata009/decigraph-starter"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other",
+    "SCM Providers"
+  ],
+  "keywords": [
+    "decisions",
+    "adr",
+    "architecture",
+    "blame"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "workspaceContains:.decisions"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "decigraph.showGraph",
+        "title": "Show Decision Graph",
+        "category": "DeciGraph",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "decigraph.whyLine",
+        "title": "Why Is This Line Here?",
+        "category": "DeciGraph"
+      },
+      {
+        "command": "decigraph.fileDecisions",
+        "title": "Show Decisions Governing This File",
+        "category": "DeciGraph"
+      },
+      {
+        "command": "decigraph.propose",
+        "title": "Propose a Decision…",
+        "category": "DeciGraph",
+        "icon": "$(add)"
+      },
+      {
+        "command": "decigraph.accept",
+        "title": "Accept",
+        "category": "DeciGraph",
+        "icon": "$(check)"
+      },
+      {
+        "command": "decigraph.reject",
+        "title": "Reject…",
+        "category": "DeciGraph",
+        "icon": "$(close)"
+      },
+      {
+        "command": "decigraph.confirm",
+        "title": "Confirm Agent Decision",
+        "category": "DeciGraph",
+        "icon": "$(verified)"
+      },
+      {
+        "command": "decigraph.showDecision",
+        "title": "Show Decision",
+        "category": "DeciGraph"
+      },
+      {
+        "command": "decigraph.openRecord",
+        "title": "Open Decision Record",
+        "category": "DeciGraph",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "decigraph.refresh",
+        "title": "Refresh",
+        "category": "DeciGraph",
+        "icon": "$(refresh)"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "decigraph",
+          "title": "Decisions",
+          "icon": "media/decigraph.svg"
+        }
+      ]
+    },
+    "views": {
+      "decigraph": [
+        {
+          "id": "decigraph.decisions",
+          "name": "Decisions",
+          "when": "decigraph.active"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "decigraph.decisions",
+        "contents": "No decisions recorded yet.\n[Propose a decision](command:decigraph.propose)",
+        "when": "decigraph.active"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "decigraph.showGraph",
+          "when": "view == decigraph.decisions",
+          "group": "navigation@1"
+        },
+        {
+          "command": "decigraph.propose",
+          "when": "view == decigraph.decisions",
+          "group": "navigation@2"
+        },
+        {
+          "command": "decigraph.refresh",
+          "when": "view == decigraph.decisions",
+          "group": "navigation@3"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "decigraph.accept",
+          "when": "view == decigraph.decisions && viewItem =~ /proposed/",
+          "group": "inline@1"
+        },
+        {
+          "command": "decigraph.reject",
+          "when": "view == decigraph.decisions && viewItem =~ /proposed/",
+          "group": "inline@2"
+        },
+        {
+          "command": "decigraph.confirm",
+          "when": "view == decigraph.decisions && viewItem =~ /unconfirmed/",
+          "group": "inline@1"
+        },
+        {
+          "command": "decigraph.openRecord",
+          "when": "view == decigraph.decisions && viewItem =~ /decision/",
+          "group": "inline@9"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "decigraph.whyLine",
+          "when": "decigraph.active",
+          "group": "navigation@90"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "decigraph.accept",
+          "when": "false"
+        },
+        {
+          "command": "decigraph.reject",
+          "when": "false"
+        },
+        {
+          "command": "decigraph.confirm",
+          "when": "false"
+        },
+        {
+          "command": "decigraph.showDecision",
+          "when": "false"
+        },
+        {
+          "command": "decigraph.openRecord",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "DeciGraph",
+      "properties": {
+        "decigraph.command": {
+          "type": "string",
+          "default": "decigraph",
+          "scope": "machine-overridable",
+          "markdownDescription": "How to run the DeciGraph command line, for example `decigraph` or `uvx --from decigraph-core decigraph`."
+        },
+        "decigraph.currentLineAnnotation": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the decision behind the current line at the end of that line."
+        },
+        "decigraph.lineMarkers": {
+          "type": "boolean",
+          "default": true,
+          "description": "Mark lines that were changed to carry out a recorded decision."
+        },
+        "decigraph.codeLens": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show how many decisions govern a file at the top of the file."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "copy-assets": "node scripts/copy-assets.mjs",
+    "build": "npm run copy-assets && esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --outfile=dist/extension.js --sourcemap",
+    "typecheck": "tsc --noEmit -p .",
+    "compile": "tsc -p .",
+    "test:unit": "npm run compile && node --test \"out/test/unit/*.test.js\"",
+    "test:integration": "npm run build && npm run compile && node out/test/integration/runTest.js",
+    "test": "npm run typecheck && npm run test:unit && npm run test:integration",
+    "package": "npm run build && vsce package --no-dependencies -o decigraph.vsix"
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^22.10.0",
+    "@types/vscode": "~1.90.0",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^3.6.0",
+    "esbuild": "^0.25.0",
+    "mocha": "^11.1.0",
+    "typescript": "^5.7.0"
+  }
+}
