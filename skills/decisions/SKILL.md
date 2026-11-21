@@ -74,3 +74,5 @@ Call `review_changes` with the base branch. It reports new conflicts between acc
 | `review_changes` | Preview the pull-request check |
 
 If a tool says the repository does not record decisions yet, ask the user to run `decigraph init`; do not create `.decisions` yourself.
+
+If keyword search finds nothing, say so; do not guess.

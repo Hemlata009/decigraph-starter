@@ -1,0 +1,10 @@
+{
+  "created_at": "2026-11-21T20:50:51.035962Z",
+  "created_by": "agent:claude-code",
+  "edge_id": "edge_654ef2f78d618b7b4d7263d96a7cde68",
+  "note": "The accepted decision says there is no embedding search",
+  "relation": "conflicts_with",
+  "schema_version": "1.0",
+  "source_id": "dec_0995cca7f5cb46f7873250ae143102da",
+  "target_id": "dec_eb45c35907e94951bf5baaf4229867af"
+}

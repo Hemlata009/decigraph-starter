@@ -1,0 +1,31 @@
+{
+  "action": "link",
+  "actor": {
+    "id": "claude-code",
+    "kind": "agent",
+    "name": null,
+    "on_behalf_of": "divyam@campx.in"
+  },
+  "changes": [
+    {
+      "after_revision": null,
+      "after_status": null,
+      "before_revision": null,
+      "before_status": null,
+      "change": "created",
+      "kind": "edge",
+      "record_id": "edge_654ef2f78d618b7b4d7263d96a7cde68"
+    }
+  ],
+  "decision_ids": [
+    "dec_0995cca7f5cb46f7873250ae143102da",
+    "dec_eb45c35907e94951bf5baaf4229867af"
+  ],
+  "edge_ids": [
+    "edge_654ef2f78d618b7b4d7263d96a7cde68"
+  ],
+  "event_id": "evt_9cccab96716a4aae98aea8bdde1845ee",
+  "note": "The accepted decision says there is no embedding search",
+  "schema_version": "1.0",
+  "timestamp": "2026-11-21T20:50:51.035962Z"
+}
