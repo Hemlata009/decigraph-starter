@@ -38,6 +38,8 @@ approvers: []
 allow_self_approval: true
 """
 _IGNORE = "graph/index/\n.lock\n*.tmp\n"
+# Records are compared byte for byte across machines; keep Git from rewriting their line endings.
+_ATTRIBUTES = "* text eol=lf\n"
 
 
 class CliError(Exception):
@@ -145,6 +147,9 @@ def cmd_init(args: argparse.Namespace) -> None:
     ignore = base / ".gitignore"
     if not ignore.exists():
         ignore.write_text(_IGNORE, encoding="utf-8", newline="\n")
+    attributes = base / ".gitattributes"
+    if not attributes.exists():
+        attributes.write_text(_ATTRIBUTES, encoding="utf-8", newline="\n")
     text = (f"{'Already set up' if existed else 'Created'}: {base}\n"
             "Next:\n"
             '  decigraph propose --title "..." --summary "..." --path src/area\n'

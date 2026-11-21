@@ -66,6 +66,9 @@ class ReviewReport:
     edges_removed: list[Edge] = field(default_factory=list)
     governed: list[tuple[str, list[Decision]]] = field(default_factory=list)
     titles: dict[str, str] = field(default_factory=dict)
+    touched: set[str] = field(default_factory=set)
+    # True when history was too shallow to find the common ancestor, so the base tip was used instead.
+    shallow: bool = False
 
     def count(self, level: str, *, new_only: bool = True) -> int:
         return sum(1 for finding in self.findings if finding.level == level and (finding.new or not new_only))
@@ -126,23 +129,43 @@ def worktree_state(root: str | Path, directory: str = ".decisions") -> State:
     return state
 
 
+def check_ref(ref: str) -> None:
+    """Refuse names Git would read as an option or that cannot be a ref."""
+    if not ref or ref.startswith("-") or any(char in ref for char in "\n\0 "):
+        raise ValueError(f"{ref!r} is not a usable branch or commit name")
+
+
 def state_at(root: str | Path, ref: str, directory: str = ".decisions") -> State:
-    """Records as committed at a Git ref."""
+    """Records as committed at a Git ref. "root" may be a subfolder of the repository."""
+    check_ref(ref)
     state = State()
-    listing = gitio.run(root, "ls-tree", "-r", "--name-only", "-z", ref, "--", directory)
-    wanted = [(name, _kind(name[len(directory) + 1:])) for name in listing.split("\0") if name]
-    wanted = [(name, kind) for name, kind in wanted if kind]
+    directory = directory.strip("/")
+    # ls-tree takes paths relative to "root", but "ref:path" needs them from the top of the repository.
+    top = gitio.run(root, "rev-parse", "--show-prefix").strip() + directory + "/"
+    listing = gitio.run(root, "ls-tree", "-r", "--name-only", "--full-name", "-z", ref, "--", directory)
+    wanted: list[tuple[str, str, str]] = []
+    for name in listing.split("\0"):
+        if not name.startswith(top):
+            continue
+        kind = _kind(name[len(top):])
+        if kind is None:
+            continue
+        shown = f"{directory}/{name[len(top):]}"
+        if "\n" in name:
+            state.unreadable.append(shown)   # cannot be asked for in a line-based batch, and is never ours
+            continue
+        wanted.append((name, shown, kind))
     if not wanted:
         return state
-    request = "".join(f"{ref}:{name}\n" for name, _ in wanted).encode("utf-8")
+    request = "".join(f"{ref}:{name}\n" for name, _, _ in wanted).encode("utf-8")
     output = gitio.run_bytes(root, "cat-file", "--batch", stdin=request)
     position = 0
-    for name, kind in wanted:
+    for _, shown, kind in wanted:
         end = output.index(b"\n", position)
         header = output[position:end].decode("utf-8", "replace").split(" ")
         position = end + 1
         if header[-1] == "missing":
-            state.unreadable.append(name)
+            state.unreadable.append(shown)
             continue
         size = int(header[2])
         body = output[position:position + size]
@@ -150,9 +173,9 @@ def state_at(root: str | Path, ref: str, directory: str = ".decisions") -> State
         try:
             text = body.decode("utf-8")
         except UnicodeDecodeError:
-            state.unreadable.append(name)
+            state.unreadable.append(shown)
             continue
-        _absorb(state, kind, name, text)
+        _absorb(state, kind, shown, text)
     state.events.sort(key=lambda event: (event.timestamp, event.event_id))
     return state
 
@@ -160,11 +183,11 @@ def state_at(root: str | Path, ref: str, directory: str = ".decisions") -> State
 def _changed_files(root: str | Path, base_commit: str, head: str | None, directory: str) -> list[str]:
     try:
         if head is None:
-            tracked = gitio.run(root, "diff", "--name-only", "-z", base_commit).split("\0")
+            tracked = gitio.run(root, "diff", "--name-only", "--relative", "-z", base_commit).split("\0")
             untracked = gitio.run(root, "ls-files", "--others", "--exclude-standard", "-z").split("\0")
             names = [*tracked, *untracked]
         else:
-            names = gitio.run(root, "diff", "--name-only", "-z", base_commit, head).split("\0")
+            names = gitio.run(root, "diff", "--name-only", "--relative", "-z", base_commit, head).split("\0")
     except gitio.GitError:
         return []
     prefix = directory.rstrip("/") + "/"
@@ -178,14 +201,20 @@ def _pair_key(finding_ids: tuple[str, ...]) -> tuple[str, ...]:
 def review(root: str | Path, base: str, head: str | None = None, *, directory: str = ".decisions") -> ReviewReport:
     """Compare the decision graph at "base" with "head" (the working tree when head is None)."""
     root = Path(root)
+    check_ref(base)
+    if head is not None:
+        check_ref(head)
+    shallow = False
     try:
         base_commit = gitio.run(root, "merge-base", base, head or "HEAD").strip()
     except gitio.GitError:
-        # Shallow clones have no common ancestor to find; compare with the base tip instead.
+        # A shallow clone has no common ancestor to find. Comparing with the base tip is exact
+        # when head is the merge of the two, and can misreport changes made on the base otherwise.
         base_commit = gitio.run(root, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
+        shallow = True
     before = state_at(root, base_commit, directory)
     after = state_at(root, head, directory) if head else worktree_state(root, directory)
-    report = ReviewReport(base=base, head=head or "working tree")
+    report = ReviewReport(base=base, head=head or "working tree", shallow=shallow)
     report.titles = {identifier: decision.title for identifier, decision in {**before.decisions, **after.decisions}.items()}
 
     known_unreadable = set(before.unreadable)
@@ -231,6 +260,7 @@ def review(root: str | Path, base: str, head: str | None = None, *, directory: s
                 "decision_removed", "warning",
                 f"'{decision.title}' was deleted. Deprecate or supersede decisions instead so their history is kept.",
                 (identifier,)))
+    report.touched = set(touched)
     report.edges_added = [edge for identifier, edge in after.edges.items() if identifier not in before.edges]
     report.edges_removed = [edge for identifier, edge in before.edges.items() if identifier not in after.edges]
 
@@ -255,12 +285,16 @@ def review(root: str | Path, base: str, head: str | None = None, *, directory: s
     before_analysis = MergeAnalyzer(validator).analyze(list(before.decisions.values()), list(before.edges.values()))
     known_conflicts = {_pair_key(item.decision_ids) for item in before_analysis.findings
                        if item.code == "accepted_decisions_conflict"}
+    conflicting = {_pair_key(item.decision_ids) for item in after_analysis.findings
+                   if item.code == "accepted_decisions_conflict"}
     for item in after_analysis.findings:
         if item.code == "accepted_decisions_conflict":
             report.findings.append(Finding(item.code, "conflict", item.message, item.decision_ids,
                                            new=_pair_key(item.decision_ids) not in known_conflicts))
-        elif item.code == "accepted_scope_overlap" and set(item.decision_ids) & touched:
-            report.findings.append(Finding(item.code, "warning", item.message, item.decision_ids))
+        elif (item.code == "accepted_scope_overlap" and set(item.decision_ids) & touched
+              and _pair_key(item.decision_ids) not in conflicting):
+            # Several decisions governing one file is normal: worth a look, not a warning.
+            report.findings.append(Finding(item.code, "info", item.message, item.decision_ids))
 
     for change in report.changes:
         if change.change != "removed" and change.after_status == "proposed":
@@ -301,6 +335,10 @@ def to_markdown(report: ReviewReport, *, fail_on: str = "conflicts", max_files: 
     lines = [MARKER, "## Decision review", "",
              f"**{'Failed' if failed else 'Passed'}** — " + ", ".join(parts)
              + f". Compared {_TICK}{report.base}{_TICK} with {_TICK}{report.head}{_TICK}.", ""]
+    if report.shallow:
+        lines += ["History here is shallow, so the comparison is against the tip of the base branch. "
+                  "Fetch full history (fetch-depth: 0) for exact results.", ""]
+    body_start = len(lines)
 
     conflict_rows = [finding for finding in report.findings if finding.level == "conflict"]
     if conflict_rows:
@@ -338,6 +376,15 @@ def to_markdown(report: ReviewReport, *, fail_on: str = "conflicts", max_files: 
                          f"{_cell(_name(report, edge.target_id))} | | |")
         lines.append("")
 
+    overlaps = [finding for finding in report.findings if finding.code == "accepted_scope_overlap"]
+    if overlaps:
+        lines += ["### Accepted decisions that cover the same code", "", "| Changed here | Already covering it |", "|---|---|"]
+        for finding in overlaps:
+            ordered = sorted(finding.decision_ids, key=lambda identifier: identifier not in report.touched)
+            left, right = (tuple(ordered) + ("", ""))[:2]
+            lines.append(f"| {_cell(_name(report, left))} | {_cell(_name(report, right))} |")
+        lines += ["", "Sharing code is normal. Check that these decisions still agree.", ""]
+
     if report.governed:
         lines += ["### Decisions governing the changed files", "", "| File | Decisions |", "|---|---|"]
         for name, decisions in report.governed[:max_files]:
@@ -350,7 +397,7 @@ def to_markdown(report: ReviewReport, *, fail_on: str = "conflicts", max_files: 
     if waiting:
         lines += ["### Waiting for a person", ""] + [f"- {finding.message}" for finding in waiting] + [""]
 
-    if len(lines) == 5:
+    if len(lines) == body_start:
         lines += ["No decision changes, and no accepted decision covers the files changed here.", ""]
     return "\n".join(lines).rstrip() + "\n"
 
@@ -381,6 +428,7 @@ def to_json(report: ReviewReport, *, fail_on: str = "conflicts") -> dict:
     return {
         "base": report.base,
         "head": report.head,
+        "shallow_history": report.shallow,
         "failed": report.failed(fail_on),
         "counts": {level: report.count(level) for level in ("error", "conflict", "warning", "info")},
         "findings": [{"code": f.code, "level": f.level, "message": f.message, "decision_ids": list(f.decision_ids),

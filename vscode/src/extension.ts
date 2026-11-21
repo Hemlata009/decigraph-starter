@@ -5,7 +5,7 @@ import * as vscode from 'vscode';
 import { Cli, CliMissingError } from './cli';
 import {
   Brief, FileTrace, Group, StatusPayload, codeLensTitle, contextValue, hoverMarkdown, lineAnnotation,
-  person, segmentAt, statusBarText, statusLabel, treeGroups,
+  insideRoot, person, segmentAt, statusBarText, statusLabel, treeGroups,
 } from './model';
 
 const DIRECTORY = '.decisions';
@@ -141,8 +141,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
       const item = new vscode.TreeItem(decision.title, vscode.TreeItemCollapsibleState.None);
       item.id = node.waiting + ':' + decision.id + ':' + decision.status;
       item.description = statusLabel(decision) + ' · ' + person(decision.decided_by ?? decision.proposed_by);
-      item.tooltip = new vscode.MarkdownString('**' + decision.title + '**\n\n' + decision.summary
-        + (decision.paths.length ? '\n\nGoverns: ' + decision.paths.join(', ') : ''));
+      // Plain text: decision text is untrusted and must not be rendered as Markdown here.
+      item.tooltip = decision.title + '\n\n' + decision.summary
+        + (decision.paths.length ? '\n\nGoverns: ' + decision.paths.join(', ') : '');
       item.contextValue = contextValue(decision, node.waiting);
       item.iconPath = new vscode.ThemeIcon(decision.needs_human_confirmation ? 'hubot'
         : ({ accepted: 'pass', proposed: 'question', rejected: 'error', deprecated: 'circle-slash', superseded: 'history' } as Record<string, string>)[decision.status] ?? 'circle-outline');
@@ -198,7 +199,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
   }
 
   async function openPath(target: string): Promise<void> {
-    const full = path.join(root!, target);
+    // Scope paths come from decision records, which anyone with write access can author.
+    const safe = insideRoot(target, path.sep);
+    if (!safe) { void vscode.window.showWarningMessage('"' + target + '" is not a path inside this repository.'); return; }
+    const full = path.join(root!, safe);
     if (!fs.existsSync(full)) { void vscode.window.showWarningMessage('"' + target + '" does not exist in this checkout.'); return; }
     if (fs.statSync(full).isDirectory()) { await vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(full)); }
     else { await vscode.window.showTextDocument(vscode.Uri.file(full)); }

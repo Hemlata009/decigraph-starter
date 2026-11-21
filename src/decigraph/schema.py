@@ -13,6 +13,8 @@ from typing import Annotated, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from decigraph import paths as _scope_paths
+
 SCHEMA_VERSION = "1.3"
 # Older versions that can still be read; they are upgraded to SCHEMA_VERSION in memory.
 READABLE_SCHEMA_VERSIONS = frozenset({"1.1", "1.2", "1.3"})
@@ -74,6 +76,14 @@ class Scope(StrictModel):
     def clean_unique_strings(cls, values: list[str]) -> list[str]:
         cleaned = [value.strip() for value in values if value and value.strip()]
         return list(dict.fromkeys(cleaned))
+
+    @field_validator("paths")
+    @classmethod
+    def stay_inside_repository(cls, values: list[str]) -> list[str]:
+        for value in values:
+            if not _scope_paths.is_inside_repository(value):
+                raise ValueError(f"scope path {value!r} must be relative to the repository and must not contain '..'")
+        return values
 
 
 class SourceReference(StrictModel):
@@ -194,7 +204,7 @@ class Decision(StrictModel):
                 raise ValueError(f"decided_at is required when status is {self.status}")
         if self.updated_at < self.created_at:
             raise ValueError("updated_at cannot be earlier than created_at")
-        signers = [signoff.by for signoff in self.approvals]
+        signers = [signoff.by.lower() for signoff in self.approvals]
         if len(signers) != len(set(signers)):
             raise ValueError("a person can approve a decision only once")
         return self

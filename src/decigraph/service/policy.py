@@ -14,10 +14,9 @@ from decigraph.service.errors import InvalidConfig, PolicyViolation
 CONFIG_FILENAME = "config.yaml"
 
 _OPEN_TO_ALL = frozenset({"propose", "link", "unlink", "comment", "amend", "implement"})
-_HUMAN_ONLY = frozenset({"approve", "reject", "deprecate", "confirm"})
+# "rescope" is changing the scope or review date of an accepted decision.
+_HUMAN_ONLY = frozenset({"approve", "reject", "deprecate", "confirm", "rescope"})
 _AGENT_IF_ALLOWED = frozenset({"accept", "supersede"})
-# Actions that decide something; ``approvers`` restricts who may take them.
-_DECIDING = _HUMAN_ONLY | _AGENT_IF_ALLOWED
 
 
 class DecisionPolicy(StrictModel):
@@ -28,7 +27,7 @@ class DecisionPolicy(StrictModel):
 
     @classmethod
     def load(cls, base_dir: Path) -> "DecisionPolicy":
-        """Read ``config.yaml`` from the ``.decisions`` directory; defaults apply if it is missing."""
+        """Read config.yaml from the .decisions directory; defaults apply if it is missing."""
         path = Path(base_dir) / CONFIG_FILENAME
         if not path.exists():
             return cls()
@@ -42,26 +41,37 @@ class DecisionPolicy(StrictModel):
         except (yaml.YAMLError, ValidationError, ValueError, OSError) as exc:
             raise InvalidConfig(f"Invalid settings in {path}: {exc}") from exc
 
-    def is_approver(self, actor: Actor) -> bool:
+    def _listed(self, identifier: str | None) -> bool:
         if not self.approvers:
             return True
-        return actor.id.lower() in {entry.strip().lower() for entry in self.approvers}
+        return bool(identifier) and identifier.lower() in {entry.strip().lower() for entry in self.approvers}
+
+    def is_approver(self, actor: Actor) -> bool:
+        """May this actor take deciding actions, as far as the approvers list goes?"""
+        return self._listed(actor.id if actor.kind == ActorKind.HUMAN.value else actor.on_behalf_of)
 
     def check(self, action: str, actor: Actor) -> None:
-        """Raise PolicyViolation if ``actor`` may not perform ``action``."""
+        """Raise PolicyViolation if "actor" may not perform "action"."""
         if action not in _OPEN_TO_ALL | _HUMAN_ONLY | _AGENT_IF_ALLOWED:
             raise ValueError(f"unknown action: {action}")
         if action in _OPEN_TO_ALL:
             return
+        verb = "change the scope or review date of" if action == "rescope" else action
         if actor.kind == ActorKind.HUMAN.value:
-            if action in _DECIDING and not self.is_approver(actor):
+            if not self.is_approver(actor):
                 raise PolicyViolation(
-                    f"{actor.id} is not listed under approvers in {CONFIG_FILENAME}, so cannot {action} decisions")
+                    f"{actor.id} is not listed under approvers in {CONFIG_FILENAME}, so cannot {verb} decisions")
             return
         if action in _HUMAN_ONLY:
-            raise PolicyViolation(f"Only a human may {action} a decision; {actor.label()} is an agent")
+            raise PolicyViolation(f"Only a human may {verb} an accepted decision; {actor.label()} is an agent"
+                                  if action == "rescope" else
+                                  f"Only a human may {action} a decision; {actor.label()} is an agent")
         if not self.allow_agent_accept:
             raise PolicyViolation(f"Agents may not {action} decisions in this project (allow_agent_accept is false)")
         if self.required_approvals > 1:
             raise PolicyViolation(
                 f"This project needs {self.required_approvals} human approvals, so an agent cannot {action} a decision")
+        if not self.is_approver(actor):
+            raise PolicyViolation(
+                f"Only the approvers listed in {CONFIG_FILENAME} may {action} decisions, "
+                f"and {actor.label()} is not acting for one of them")

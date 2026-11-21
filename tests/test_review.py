@@ -57,7 +57,7 @@ def test_new_conflict_between_accepted_decisions_fails_the_review(project):
     assert conflict.code == "accepted_decisions_conflict" and conflict.new
     assert set(conflict.decision_ids) == {mongo.id, pg.id}
     assert report.failed("conflicts") and not report.failed("errors") and not report.failed("never")
-    assert "accepted_scope_overlap" in codes(report, "warning")
+    assert "accepted_scope_overlap" not in codes(report)                # the conflicting pair is not also listed as an overlap
     assert [(c.change, c.decision.id, c.after_status, c.by) for c in report.changes] == [("added", mongo.id, "accepted", "Ben Okoro")]
     assert len(report.edges_added) == 1
     text = review.to_markdown(report)

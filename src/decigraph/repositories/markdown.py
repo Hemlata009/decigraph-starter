@@ -80,6 +80,8 @@ def render_markdown(decision: Decision) -> str:
 
 def parse_markdown(content: str) -> Decision:
     """Parse the canonical YAML frontmatter; rendered Markdown is informational."""
+    # Git may check files out with Windows line endings (core.autocrlf).
+    content = content.replace("\r\n", "\n")
     if not content.startswith(f"{_FRONTMATTER}\n"):
         raise ValueError("missing YAML frontmatter opening delimiter")
     _, remainder = content.split("\n", 1)
