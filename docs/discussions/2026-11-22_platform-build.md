@@ -43,3 +43,31 @@ See the rows dated 2026-11-22 in the [decision log](../decisions.md). The owner 
 
 - The line between "person" and "agent" on one machine is advisory: an agent could unset the environment variable that marks its shell. The pull-request check and code review are the real gate.
 - Finding contradictions is manual or agent-assisted: someone has to link two decisions as conflicting. Overlapping scope is reported only as a hint.
+
+## Independent review (same day)
+
+A second agent that had not written the code reviewed it read-only. It reported 12 defects and reproduced 10. All were fixed, each with a regression test in `tests/test_hardening.py`.
+
+| Area | What was wrong | Fix |
+|---|---|---|
+| Permissions | An agent skipped the `approvers` list | An agent may decide only while acting for a listed approver |
+| Permissions | The self-approval rule missed one-step supersede and agents accepting their own proposals | The rule now covers both |
+| Permissions | One person could fill a quorum by changing the letter case of their e-mail | Identities are lower-cased |
+| Permissions | Any actor could rescope an accepted decision, switching it off | Only a deciding person may; rescoping a proposal drops its approvals |
+| Scope patterns | Odd brackets raised; a real path such as `app/[id]/page.tsx` never matched itself; some globs took minutes | Paths are tried as written first; matching is segment by segment and linear |
+| Scope patterns | A scope path could point outside the repository | Rejected when the record is validated, and again in the editor |
+| Review | Shallow clones, subfolders, odd file names and unchecked ref names gave wrong results | Each handled; the Action now fetches full history |
+| Export | Decision text could break the exported HTML page | Every `<`, `>` and `&` in the embedded data is escaped |
+| Records | Files checked out with Windows line endings would not load | Line endings are normalised on read; `.gitattributes` keeps them stable |
+
+Two decisions that came out of the review are recorded in `.decisions/`.
+
+## How it was verified
+
+| Check | Result |
+|---|---|
+| Python tests | 207 pass locally; CI passes on Linux (3.11, 3.12, 3.13), macOS and Windows |
+| Graph viewer | 7 Playwright tests pass |
+| VS Code extension | 8 unit tests and 9 integration tests in a real VS Code pass |
+| Claude Code plugin | A headless session in the demo repository loaded the plugin, received the session-start summary and the pre-edit note, looked up decisions and recorded a proposal |
+| GitHub Action | A draft pull request with a deliberately conflicting decision failed the check and received one comment, updated in place |
