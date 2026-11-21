@@ -1,5 +1,7 @@
 # Decision log
 
+From 2026-11-22 this project records its decisions in `.decisions/` with DeciGraph itself (`decigraph list`, `decigraph graph`). This table is kept as the history up to that point.
+
 One line per decision. Newest at the bottom.
 
 | Date | Decision | Discussion |

@@ -1,0 +1,10 @@
+{
+  "created_at": "2026-11-21T20:47:31.059561Z",
+  "created_by": "agent:claude-code",
+  "edge_id": "edge_43b9006843077dff78ac3d1f77cd6dc0",
+  "note": "only the service writes journal events",
+  "relation": "depends_on",
+  "schema_version": "1.0",
+  "source_id": "dec_db01e06d70914093aa395a0e86b7e72d",
+  "target_id": "dec_da307b6a9e134d0b86161297a62d9d2a"
+}

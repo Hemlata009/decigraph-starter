@@ -1,0 +1,10 @@
+{
+  "created_at": "2026-11-21T20:47:31.424606Z",
+  "created_by": "agent:claude-code",
+  "edge_id": "edge_5a76c56b1a42ad8f767b09fd37ee591c",
+  "note": "FastMCP sets the floor",
+  "relation": "related_to",
+  "schema_version": "1.0",
+  "source_id": "dec_d14f245573d34d00889603ffa76bd0c4",
+  "target_id": "dec_e43c1e58854548b89e8b4b4a2fb722e7"
+}

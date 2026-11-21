@@ -19,7 +19,7 @@ export class Cli {
     return new Promise<T>((resolve, reject) => {
       execFile(program, full, { cwd: this.root, env, maxBuffer: 64 * 1024 * 1024, timeout: 60_000 }, (error, stdout, stderr) => {
         if (error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
-          reject(new CliMissingError('The DeciGraph command line was not found ("' + program + '"). Install it (pipx install decigraph-core) or set "decigraph.command" in Settings.'));
+          reject(new CliMissingError('The DeciGraph command line was not found ("' + program + '"). Install it (see the DeciGraph README) or set "decigraph.command" in Settings.'));
           return;
         }
         let parsed: unknown;

@@ -13,7 +13,7 @@ See the decisions behind the code you are reading, and approve decisions without
 
 ## Requirements
 
-The `decigraph` command line must be installed (`pipx install decigraph-core`). If it is not on your PATH, set **DeciGraph: Command** in Settings, for example `uvx --from decigraph-core decigraph`.
+The `decigraph` command line must be installed (see the [main README](https://github.com/Hemlata009/decigraph-starter#install)). If it is not on your PATH, set **DeciGraph: Command** in Settings to the full command, for example `/path/to/venv/bin/decigraph`.
 
 Line-level annotations come from Git history: a line shows a decision when the commit that last changed it names one in a `Decision:` trailer. Unsaved files show file-level decisions only.
 

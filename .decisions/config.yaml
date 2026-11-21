@@ -1,0 +1,15 @@
+# DeciGraph settings for this repository.
+
+# May an AI agent accept a decision on its own? Its decisions stay flagged
+# until a person confirms them.
+allow_agent_accept: true
+
+# How many people must approve a proposal before it is accepted.
+required_approvals: 1
+
+# Who may approve, reject, deprecate, confirm and supersede (Git e-mail addresses).
+# Leave empty to allow everyone.
+approvers: []
+
+# May people approve their own proposals?
+allow_self_approval: true

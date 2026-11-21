@@ -188,7 +188,7 @@
           "type": "string",
           "default": "decigraph",
           "scope": "machine-overridable",
-          "markdownDescription": "How to run the DeciGraph command line, for example `decigraph` or `uvx --from decigraph-core decigraph`."
+          "markdownDescription": "How to run the DeciGraph command line, for example `decigraph` or `/path/to/venv/bin/python -m decigraph`."
         },
         "decigraph.currentLineAnnotation": {
           "type": "boolean",

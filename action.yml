@@ -1,0 +1,93 @@
+name: DeciGraph decision review
+description: Review the decisions changed by a pull request. Fails on new conflicts between accepted decisions and on graph errors, and lists the decisions that govern the changed files.
+author: DeciGraph
+branding:
+  icon: git-merge
+  color: green
+
+inputs:
+  base:
+    description: Branch to compare with. Defaults to the pull request's base branch, or the repository's default branch.
+    required: false
+    default: ""
+  fail-on:
+    description: "What fails the check: never, errors, conflicts (default) or warnings."
+    required: false
+    default: conflicts
+  comment:
+    description: Post the review as a comment on the pull request (updated in place on later pushes).
+    required: false
+    default: "true"
+  python-version:
+    description: Python used to run DeciGraph.
+    required: false
+    default: "3.12"
+  github-token:
+    description: Token used to post the comment. Needs pull-requests write permission.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  result:
+    description: "passed or failed"
+    value: ${{ steps.review.outputs.result }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install DeciGraph
+      shell: bash
+      run: python -m pip install --quiet --disable-pip-version-check "$GITHUB_ACTION_PATH"
+
+    - name: Review decisions
+      id: review
+      shell: bash
+      env:
+        INPUT_BASE: ${{ inputs.base }}
+        PR_BASE: ${{ github.base_ref }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        base="${INPUT_BASE:-${PR_BASE:-$DEFAULT_BRANCH}}"
+        if [ ! -d .decisions ]; then
+          echo "No .decisions folder in this repository; nothing to review."
+          echo "result=passed" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        # Checkouts are shallow by default: make sure the base branch is available.
+        git fetch --no-tags --quiet --depth=1 origin "+refs/heads/$base:refs/remotes/origin/$base"
+        status=0
+        python -m decigraph review --base "origin/$base" --head HEAD --format github --fail-on "$FAIL_ON" \
+          --markdown-out "$RUNNER_TEMP/decigraph-review.md" || status=$?
+        if [ "$status" -eq 0 ]; then echo "result=passed" >> "$GITHUB_OUTPUT"; else echo "result=failed" >> "$GITHUB_OUTPUT"; fi
+        echo "status=$status" >> "$GITHUB_OUTPUT"
+
+    - name: Comment on the pull request
+      if: ${{ inputs.comment == 'true' && github.event_name == 'pull_request' && hashFiles('.decisions/**') != '' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPOSITORY: ${{ github.repository }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        report="$RUNNER_TEMP/decigraph-review.md"
+        [ -f "$report" ] || exit 0
+        existing=$(gh api "repos/$REPOSITORY/issues/$PR_NUMBER/comments" --paginate \
+          --jq '[.[] | select(.body | startswith("<!-- decigraph-review -->"))][0].id // empty' 2>/dev/null | head -n 1 || true)
+        if [ -n "$existing" ]; then
+          gh api --method PATCH "repos/$REPOSITORY/issues/comments/$existing" -F body=@"$report" --silent \
+            || echo "::warning title=DeciGraph::Could not update the review comment (does the token have pull-requests: write?)"
+        else
+          gh api --method POST "repos/$REPOSITORY/issues/$PR_NUMBER/comments" -F body=@"$report" --silent \
+            || echo "::warning title=DeciGraph::Could not post the review comment (does the token have pull-requests: write?)"
+        fi
+
+    - name: Result
+      shell: bash
+      env:
+        STATUS: ${{ steps.review.outputs.status }}
+      run: exit "${STATUS:-0}"

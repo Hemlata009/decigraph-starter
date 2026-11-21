@@ -232,12 +232,27 @@ cmd_accept = _single("accept", "Recorded.", lambda s, a, actor: s.accept(a.id, a
 cmd_approve = _single("approve", "Approval recorded.", lambda s, a, actor: s.approve(a.id, actor=actor, note=a.note or ""))
 cmd_reject = _single("reject", "Rejected.", lambda s, a, actor: s.reject(a.id, actor=actor, reason=a.reason))
 cmd_deprecate = _single("deprecate", "Deprecated.", lambda s, a, actor: s.deprecate(a.id, actor=actor, reason=a.reason))
-cmd_confirm = _single("confirm", "Confirmed.", lambda s, a, actor: s.confirm(a.id, actor=actor))
 cmd_comment = _single("comment", "Comment added.", lambda s, a, actor: s.comment(a.id, actor=actor, text=a.message))
 cmd_link = _single("link", "Linked.", lambda s, a, actor: s.link(a.source, a.relation, a.target, actor=actor, note=a.note or ""))
 cmd_unlink = _single("unlink", "Unlinked.", lambda s, a, actor: s.unlink(a.source, a.relation, a.target, actor=actor))
 cmd_implement = _single("implement", "Implementation recorded.", lambda s, a, actor: s.implement(
     a.id, actor=actor, commits=a.commit or [], pull_requests=a.pr or [], status=a.status, notes=a.notes))
+
+
+def cmd_confirm(args: argparse.Namespace) -> None:
+    service = open_service(args)
+    actor = current_actor(service.repository_root, agent_id=args.as_agent)
+    targets = list(args.ids)
+    if args.all:
+        decisions, _ = service._load()
+        targets = [decision.id for decision in decisions if serialize.brief(decision)["needs_human_confirmation"]]
+    if not targets:
+        raise CliError("Nothing to confirm" if args.all else "Give one or more decision IDs, or --all")
+    results = [service.confirm(target, actor=actor) for target in targets]
+    data = {"action": "confirm", "changed": True,
+            "decisions": [item for result in results for item in serialize.result(result)["decisions"]], "warnings": []}
+    emit(args, data, "\n".join([f"Confirmed {len(results)} decision{'s' * (len(results) != 1)}."]
+                               + [f"  {decision_row(item)}" for item in data["decisions"]]))
 
 
 def cmd_supersede(args: argparse.Namespace) -> None:
@@ -517,7 +532,9 @@ def build_parser() -> argparse.ArgumentParser:
         sub = add(name, handler, help_text)
         sub.add_argument("id")
         sub.add_argument("--reason", "-m", required=True)
-    add("confirm", cmd_confirm, "Confirm a decision that an AI agent accepted").add_argument("id")
+    sub = add("confirm", cmd_confirm, "Confirm decisions that an AI agent accepted")
+    sub.add_argument("ids", nargs="*", metavar="id")
+    sub.add_argument("--all", action="store_true", help="confirm every agent decision that is waiting")
 
     sub = add("supersede", cmd_supersede, "Replace an accepted decision with a new one")
     sub.add_argument("id", help="the decision being replaced")

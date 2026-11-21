@@ -176,6 +176,22 @@ def test_exports_and_graph(cli, tmp_path):
     assert "!! .decisions/graph/" in git(cli.repo, "status", "--porcelain", "--ignored")     # ignored by .decisions/.gitignore
 
 
+def test_confirm_one_several_or_all(cli):
+    cli("init")
+    agent = {"CLAUDECODE": "1"}
+    ids = []
+    for title in ("First choice", "Second choice", "Third choice"):
+        ids.append(cli.json("propose", "--title", title, "--summary", "S", env=agent)["decisions"][0]["short_id"])
+        cli("accept", ids[-1], env=agent)
+    assert "Only a human may confirm" in cli("confirm", "--all", env=agent, expect=1)
+    assert "Give one or more decision IDs" in cli("confirm", expect=1)
+    assert "Confirmed 1 decision." in cli("confirm", ids[0])
+    out = cli("confirm", "--all")
+    assert "Confirmed 2 decisions." in out and "unconfirmed" not in out
+    assert "Nothing to confirm" in cli("confirm", "--all", expect=1)
+    assert cli.json("status")["awaiting_human_confirmation"] == []
+
+
 def test_no_command_prints_help_and_version(cli, capsys):
     assert main([]) == 2 and "Record, trace and review" in capsys.readouterr().out
     with pytest.raises(SystemExit):

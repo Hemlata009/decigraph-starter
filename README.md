@@ -1,203 +1,257 @@
-# DeciGraph Graph Core v0.2.0
+# DeciGraph
 
-A Git-friendly, local-first foundation for storing engineering decisions and the relationships between them.
+Git for decisions. DeciGraph records engineering decisions next to the code they govern: what was decided, why, which options were rejected, who was involved, and which files and lines it drives. People and AI coding agents share one record, and the record is plain files in your repository.
 
-## Architecture
-
-```text
-your-project/
-└── .decisions/
-    ├── decisions/                 # canonical decision nodes (Markdown + YAML frontmatter)
-    │   ├── dec_<32-hex-id>.md
-    │   └── ...
-    └── graph/
-        ├── edges/                  # canonical relationship edges (one JSON file per edge)
-        │   ├── edge_<32-hex-id>.json
-        │   └── ...
-        └── index/
-            └── graph.json          # generated cache; ignored by Git
-```
-
-**Sources of truth:** decision Markdown files and edge JSON files. `graph.json` is generated from them, is safe to delete, and should be rebuilt after checkout, branch changes, merges, or repository mutations. This avoids a single generated graph file becoming a merge-conflict hotspot.
-
-## Relationship semantics
-
-The central registry in `src/decigraph/graph/relationships.py` defines each relation's directionality, reverse-query label, and cycle policy.
-
-| Stored relation | Directionality | Cycles | Reverse query label |
-|---|---|---|---|
-| `depends_on` | Directed | Rejected | `depended_on_by` |
-| `supersedes` | Directed | Rejected | `superseded_by` |
-| `conflicts_with` | Undirected | Allowed | `conflicts_with` |
-| `related_to` | Undirected | Allowed | `related_to` |
-
-A relationship is stored once. For undirected relationships, endpoints are normalized before generating the deterministic edge ID, so `A conflicts_with B` and `B conflicts_with A` resolve to the same edge. For directed relationships, source and target order is preserved.
-
-`incoming` and `outgoing` adjacency arrays both point to the same edge ID. For undirected relations, the edge is visible from both endpoints in both indexes. Reverse-query labels are metadata for retrieval and do not create a second stored edge.
+| You want to | Use |
+|---|---|
+| Ask "why is this line like this?" | `decigraph why src/app.py:42`, or hover the line in VS Code |
+| Stop your coding agent re-deciding settled questions | The Claude Code plugin (or the MCP server with any agent) |
+| Know who proposed, approved and confirmed a decision | `decigraph show`, `decigraph who` |
+| Catch two decisions that contradict each other before merge | The GitHub Action |
+| See how decisions depend on each other | `decigraph graph`, or the graph panel in VS Code |
 
 ## Install
 
-Python 3.10 or newer is required.
+Python 3.11 or newer and Git are required. The package is not on PyPI yet, so install from this repository:
 
 ```bash
-python -m venv .venv
-# Windows PowerShell: .venv\\Scripts\\Activate.ps1
-# macOS/Linux: source .venv/bin/activate
-python -m pip install -e ".[dev]"
-pytest
+uv tool install "decigraph-core[mcp] @ git+https://github.com/Hemlata009/decigraph-starter"
+# or: pipx install "decigraph-core[mcp] @ git+https://github.com/Hemlata009/decigraph-starter"
 ```
 
-## Quick start
+This gives you the `decigraph` command and the `decigraph-mcp` server.
 
-```python
-from pathlib import Path
-from decigraph import Decision, Edge, GraphBuilder, JSONEdgeRepository, MarkdownDecisionRepository, RelationType
+## Five-minute tour
 
-root = Path.cwd()
-decisions = MarkdownDecisionRepository(root)
-edges = JSONEdgeRepository(root)
+```bash
+cd your-repo
+decigraph init
 
-payment = decisions.create(Decision(
-    title="Implement payment processing",
-    summary="Payment processing uses the platform authentication service.",
-    scope={"components": ["payments"]},
-))
-auth = decisions.create(Decision(
-    title="Implement authentication",
-    summary="Provide authenticated identity and service tokens.",
-    scope={"components": ["identity"]},
-))
+decigraph propose --title "Use PostgreSQL for orders" \
+  --summary "Orders live in PostgreSQL." \
+  --rationale "We need transactions across servers." \
+  --alternative "MongoDB::Payments need multi-row transactions" \
+  --path src/orders
 
-edge = Edge.create(payment.id, RelationType.DEPENDS_ON, auth.id)
-edges.create(edge)
-
-graph = GraphBuilder(root, decisions, edges).build()
-print("Payment dependencies:", graph.adjacency.outgoing[payment.id])
-print("Decisions depending on auth:", graph.adjacency.incoming[auth.id])
+decigraph accept dec_3fa9c1d2          # any unique prefix of the ID works
+git add .decisions && git commit -m "Record the orders store decision"
 ```
 
-## Decision Service
+Carry out the decision and name it in the commit:
 
-`DecisionService` is the single entry point for callers (the future MCP server, agent plugin and CI checks). Use it instead of the repositories. Every action is checked against the graph rules **before** anything is written, multi-file actions are written together or not at all, and every action is recorded in a journal.
-
-```python
-from pathlib import Path
-from decigraph import Actor, Decision, DecisionService
-
-service = DecisionService(Path.cwd())
-agent, human = Actor.agent("claude-code"), Actor.human("divyam")
-
-# The agent proposes and (if the project allows it) accepts on its own.
-mysql = service.propose(Decision(title="Use MySQL", summary="Primary relational store."), actor=agent).decisions[0]
-result = service.accept(mysql.id, actor=agent)
-print([w.code for w in result.warnings])   # ['unconfirmed_agent_decision']
-
-# A human signs off the agent's decision.
-service.confirm(mysql.id, actor=human)
-
-# Replace it: new decision + supersedes edge + old status change, as one action.
-new, old = service.supersede(
-    mysql.id, Decision(title="Use PostgreSQL", summary="Better fit for our workload."),
-    actor=human, note="scaling limits",
-).decisions
-print(old.status)                           # superseded
-
-print([e.action for e in service.history(mysql.id)])   # ['propose', 'accept', 'confirm', 'supersede']
-print([r.label for r in service.related(mysql.id)])    # ['superseded_by']
+```bash
+git commit -m "Move orders to PostgreSQL" -m "Decision: dec_3fa9c1d2"
+decigraph why src/orders/db.py:12
 ```
 
-### Actions
+```text
+src/orders/db.py:12
+  Last changed by 4c1d2e9a (Asha Rao, 2026-11-20 10:02): Move orders to PostgreSQL
+  Decisions behind this line:
+    dec_3fa9c1d2  accepted    Use PostgreSQL for orders
+  Decisions covering this file:
+    dec_3fa9c1d2  accepted    Use PostgreSQL for orders  [src/orders]
+```
 
-| Action | What it does | Human | Agent |
-|---|---|---|---|
-| `propose` | Save a new decision as `proposed` | yes | yes |
-| `accept` | `proposed` -> `accepted` | yes | only if `allow_agent_accept` |
-| `supersede` | Replace an accepted decision with a new one | yes | only if `allow_agent_accept` |
-| `reject` | `proposed` -> `rejected` (reason required) | yes | no |
-| `deprecate` | Retire a decision (reason required) | yes | no |
-| `confirm` | Sign off a decision an agent accepted | yes | no |
-| `link` / `unlink` | Add or remove `depends_on`, `conflicts_with`, `related_to` | yes | yes |
-| `get`, `search`, `related`, `history`, `validate` | Read-only | yes | yes |
+To try it on ready-made data, build the demo repositories: `python demo/build_demo.py` (see [Demo repositories](#demo-repositories)).
 
-`supersedes` relationships are created only by `supersede()`, so the edge and the old decision's status can never go out of step.
+## Concepts
 
-### Two approval modes
+| Concept | Meaning |
+|---|---|
+| Decision | One Markdown file in `.decisions/decisions/`: title, summary, context, rationale, rejected alternatives, consequences, scope |
+| Scope | The files, folders or globs a decision governs (`src/orders`, `**/migrations`), plus components and tags |
+| Status | `proposed` → `accepted` or `rejected`; an accepted decision can later be `superseded` or `deprecated` |
+| Link | `depends_on`, `supersedes` (both must stay free of loops), `conflicts_with`, `related_to`; one JSON file each |
+| Journal | One file per action in `.decisions/journal/`: who did what, when. This is the audit trail |
+| Person | Identified by `git config user.email` |
+| Agent | An AI coding agent; always recorded as acting on behalf of the Git user |
 
-- **Agent suggests, human finalises:** the agent calls `propose`; a human calls `accept` or `reject`.
-- **Agent decides alone:** the agent calls `accept`. The record is stored with `approval.mode: agent`, and `validate()` reports the warning `unconfirmed_agent_decision` until a human calls `confirm`.
+### Who may do what
 
-To forbid agents from accepting on their own, commit `.decisions/config.yaml`:
+| Action | Person | Agent |
+|---|---|---|
+| `propose`, `amend`, `comment`, `link`, `unlink`, `implement` | yes | yes |
+| `accept`, `supersede` | yes | only if `allow_agent_accept` is on and one approval is enough |
+| `approve`, `reject`, `deprecate`, `confirm` | yes | no |
+
+A decision accepted by an agent is marked as such and reported until a person runs `decigraph confirm`. A command run inside an agent's shell (Claude Code, Cursor) acts as that agent, so an agent cannot approve its own work through the command line. On one machine this boundary is advisory; the pull-request check and code review are the real gate.
+
+The text of an accepted decision cannot be edited. To change what was decided, supersede it; the old decision stays in history. Editing a proposal drops approvals already given, because people signed the earlier text.
+
+### Team rules: `.decisions/config.yaml`
 
 ```yaml
-allow_agent_accept: false   # default is true
+allow_agent_accept: true    # may an agent accept on its own (flagged until confirmed)?
+required_approvals: 2       # people who must approve before a proposal is accepted
+approvers: []               # Git e-mails allowed to decide; empty means everyone
+allow_self_approval: true   # may people approve their own proposals?
 ```
 
-### Errors
+## Commands
 
-Service errors subclass `ServiceError`: `NotFound`, `PolicyViolation`, `InvalidAction`, `InvalidConfig`, `GraphRuleViolation` (carries `.issues`, including the cycle path) and `RepositoryUnreadable` (carries `.paths`). Two errors are shared with the repositories and subclass `RepositoryError` instead: `DecisionAlreadyExists` and `RevisionConflict`. A refused action writes nothing.
+| Command | Does |
+|---|---|
+| `init` | Start recording decisions in this repository |
+| `propose`, `amend` | Create or edit a proposal |
+| `accept`, `approve`, `reject`, `confirm`, `deprecate` | Decide (people only, except `accept` where allowed). `confirm --all` confirms every waiting agent decision |
+| `supersede OLD --with NEW` | Replace an accepted decision |
+| `link A depends_on B`, `unlink` | Relate decisions |
+| `comment`, `implement` | Add a remark; attach commits and pull requests |
+| `list`, `search`, `show` | Find and read decisions |
+| `log`, `who` | History of actions; everyone involved in a decision |
+| `why PATH[:LINE]` | Decisions behind a file or a line |
+| `status` | What needs your attention |
+| `validate` | Check the graph: loops, dangling links, overdue reviews, missing paths |
+| `review --base main` | What the pull-request check would report |
+| `graph` | Open the decision graph in a browser |
+| `export madr\|json\|html` | Export as MADR files, JSON or a standalone HTML page |
+| `mcp` | Run the MCP server |
 
-Problems that already exist in a repository (for example a dangling edge after a merge) do not block unrelated actions; only *new* errors are refused. Files that cannot be parsed at all (such as Git conflict markers) must be fixed first: every action raises `RepositoryUnreadable` naming them.
+Every command takes `--json` for scripts and `--root` to point at another repository.
 
-### Journal
+## Claude Code plugin
 
-Each successful write action adds one file under `.decisions/journal/<UTC timestamp>_<event id>.json` recording who did what, when, and the before/after revision and status. One file per event keeps the journal free of merge conflicts; commit these files. `service.history(decision_id)` returns a decision's events, oldest first.
+```text
+/plugin install decigraph --marketplace Hemlata009/decigraph-starter
+```
 
-### Known limitation
+The plugin needs [uv](https://docs.astral.sh/uv/) on your PATH; it runs the server and hooks from the plugin's own copy of this package.
 
-If a write fails part-way, every changed file is put back and the error is re-raised. Two limits remain, because a plain filesystem has no multi-file transaction: a file that cannot be put back (for example one locked by another program) is listed in the error's `unrestored` attribute, and a power cut in the middle of a write can leave a partial state. `service.validate()` catches many such states (for example a `superseded` decision without its edge) but not all of them.
+| Part | What it does |
+|---|---|
+| MCP server | Tools to look up, propose, link and supersede decisions. There is no tool to approve, reject or confirm |
+| `decisions` skill | Tells the agent when to look decisions up and when to record one |
+| `decide` skill | `/decigraph:decide` records the decision just made in the conversation |
+| Session-start hook | Lists the accepted decisions at the start of each session |
+| Pre-edit hook | Before the agent edits a file, shows it the accepted decisions that govern that file (once per file per session) |
 
-`graph.json` is a generated cache. If it cannot be rebuilt after an action, the action still succeeds and the result carries the warning `index_rebuild_failed`.
+Other agents can use the MCP server directly: run `decigraph-mcp` (stdio) from the repository folder.
 
-## Validation
+| Tool | Purpose |
+|---|---|
+| `decisions_for_path` | What governs a file or one line |
+| `search_decisions`, `get_decision`, `decision_overview` | Find and read |
+| `propose_decision`, `amend_decision`, `supersede_decision` | Record |
+| `accept_decision` | Accept as an agent, where the project allows it |
+| `link_decisions`, `unlink_decisions`, `comment_on_decision`, `record_implementation` | Relate and annotate |
+| `review_changes` | Preview the pull-request check |
+
+## VS Code extension
+
+Build and install it from `vscode/`:
+
+```bash
+cd vscode && npm ci && npm run package
+code --install-extension decigraph.vsix
+```
+
+| Feature | Where |
+|---|---|
+| The decision behind the current line | End of the line, like inline blame |
+| Decision, author and date on hover | Lines marked with a coloured edge |
+| "N decisions govern this file" | Top of each file |
+| Decisions grouped by what needs you first, with Accept, Reject and Confirm | Decisions view in the activity bar |
+| Decision graph with people and history | **DeciGraph: Show Decision Graph** |
+
+The extension calls the `decigraph` command line. If it is not on your PATH, set **DeciGraph: Command** in Settings.
+
+## GitHub Action
+
+```yaml
+# .github/workflows/decisions.yml
+name: Decision review
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Hemlata009/decigraph-starter@main
+```
+
+On each pull request it reviews the merged result and posts one comment, updated in place:
+
+| It reports | Fails the check |
+|---|---|
+| A new conflict between two accepted decisions | yes |
+| A new graph error: a dependency loop, a dangling link, a record with merge-conflict markers | yes |
+| A decision accepted by an agent and not confirmed; a decision edited or deleted by hand | no (warning) |
+| Which accepted decisions govern the files the pull request changes | no |
+| Problems that already exist on the base branch | no |
+
+Two branches can each be valid and still form a loop once merged; the check runs on the merge result, so it catches that. Inputs: `base`, `fail-on` (`never`, `errors`, `conflicts`, `warnings`), `comment`, `python-version`.
+
+## Tracing a line to a decision
+
+| Source | How it is recorded |
+|---|---|
+| Commit trailer | `Decision: dec_3fa9c1d2` in the commit message (several lines allowed) |
+| Listed commit | `decigraph implement dec_3fa9c1d2 --commit <hash>`, for commits that already exist |
+| Scope | The decision's paths cover the file (file level, not line level) |
+
+Line-level results come from `git blame`, so they follow the committed file. If your team squash-merges, keep the trailers in the squashed message.
+
+## Files
+
+```text
+.decisions/
+├── config.yaml               team rules
+├── decisions/dec_<id>.md     one decision each (YAML front matter is the data)
+├── graph/edges/edge_<id>.json one link each
+├── graph/index/              generated cache, ignored by Git
+└── journal/<time>_<id>.json  one file per action
+```
+
+Commit everything except `graph/index/`. One file per record means two branches rarely touch the same file.
+
+## Python API
 
 ```python
-from decigraph import GraphBuilder, GraphValidator, MergeAnalyzer
+from pathlib import Path
+from decigraph import Decision, DecisionService, Scope
+from decigraph.service import Actor
 
-builder = GraphBuilder(root, decisions, edges)
-all_decisions, all_edges = builder.load_source_records()
-report = GraphValidator().validate(all_decisions, all_edges)
-
-if not report.is_valid:
-    for issue in report.errors:
-        print(issue.code, issue.message, issue.cycle_path)
-
-merge_review = MergeAnalyzer().analyze(all_decisions, all_edges)
-for finding in merge_review.findings:
-    print(finding.severity, finding.code, finding.message)
+service = DecisionService(Path.cwd())
+asha = Actor.human("asha@example.com", name="Asha Rao")
+saved = service.propose(Decision(title="Use PostgreSQL", summary="Primary store.",
+                                 scope=Scope(paths=["src/db"])), actor=asha).decisions[0]
+service.accept(saved.id, actor=asha)
+print([item.decision.title for item in service.applicable("src/db/orders.py")])
 ```
 
-### What is checked
+Every write is checked against the graph rules first, writes all of its files or none, and adds a journal entry. Errors subclass `ServiceError`.
 
-- Every edge endpoint must refer to an existing decision.
-- Self-links, malformed IDs, noncanonical undirected edges and duplicate relationships are rejected.
-- A decision marked `superseded` must have an incoming `supersedes` edge.
-- The `depends_on` and `supersedes` graphs are checked independently for directed cycles.
-- Cycles in `conflicts_with` and `related_to` are valid and are not treated as deadlocks.
-- Merge analysis flags explicit conflicts between accepted decisions and overlapping accepted scopes for human review. Scope overlap is a signal, not proof of contradiction.
-- Natural-language contradiction detection is not implemented in this deterministic core.
+## Demo repositories
 
-`GraphValidator.would_create_cycle(existing_edges, candidate)` checks whether a proposed `depends_on` or `supersedes` edge would close a cycle and returns the cycle path when it would.
+```bash
+python demo/build_demo.py ~/decigraph-demos
+```
 
-## Git branch workflow
+| Repository | Shows |
+|---|---|
+| `shop-api` | Three people and an agent, a superseded decision, an agent decision awaiting confirmation, an overdue review, and a branch (`feature/carts-in-redis`) whose decision conflicts with one on `main` |
+| `notes-web` | A stricter team: two approvals, no self-approval, agents may only propose |
 
-1. Developers work on separate branches; each decision and each edge is its own file.
-2. Validate the branch graph for early feedback.
-3. Merge branches using Git.
-4. Rebuild the generated graph from the merged decision and edge files.
-5. Run structural, cycle and semantic-review checks on the merged graph.
+## Development
 
-Two branches can each be locally valid and still create a cycle when their edge sets are combined. The post-merge validation catches this. DeciGraph reports the cycle and does not silently rewrite or delete decisions.
+| Check | Command |
+|---|---|
+| Python tests | `pip install -e ".[dev]" && pytest` |
+| Graph viewer (Playwright) | `cd e2e && npm ci && npx playwright test` |
+| VS Code extension | `cd vscode && npm ci && npm test` |
 
-Cross-process locking is intentionally deferred in this prototype: Git branches are the collaboration boundary. Individual writes use temporary files and atomic replacement to avoid partially-written records.
+This repository records its own decisions in `.decisions/`; run `decigraph graph` to browse them. Earlier decisions are in [docs/decisions.md](docs/decisions.md).
 
-## Schema evolution
+## Limits
 
-Decision records use schema version `1.2`, which adds the optional `approval` field. Version `1.1` files are still read and are saved as `1.2` on their next change. Embedded `relationships[]` has been removed. Old `1.0` decision files need an explicit migration that extracts their relationships into edge files before they are opened by this version. This starter does not automatically migrate old records.
-
-JSON Schemas are included in `schemas/` and generated from the Pydantic v2 models.
-
-## Current scope and next work
-
-Implemented: decision and edge schemas, Markdown and JSON repositories, deterministic edge IDs, relationship registry, generated graph index, adjacency indexes, structural validation, per-relation cycle validation, candidate-edge cycle checks, merge-review findings, and the Decision Service Layer (checked all-or-nothing actions, human/agent approval policy, journal).
-
-Not implemented yet: v1.0 migration utility, MCP tools, coding-agent Skill, GitHub PR/check integration, merge-base diff analysis, and LLM-based semantic contradiction detection.
+| Limit | Detail |
+|---|---|
+| Contradictions are not detected automatically | Someone (a person or the agent) links two decisions with `conflicts_with`. Overlapping scope is reported only as a hint |
+| Search is keyword-based | Ranked word-prefix matching; no semantic search |
+| Person/agent separation is advisory on one machine | An agent that strips its environment markers could act as the Git user; review the journal in pull requests |
+| Power loss during a write | A multi-file write is rolled back on error, but a power cut mid-write can leave a partial state; `decigraph validate` reports most such states |
+| Schema 1.0 records | Not readable; versions 1.1 and 1.2 are upgraded when next written |

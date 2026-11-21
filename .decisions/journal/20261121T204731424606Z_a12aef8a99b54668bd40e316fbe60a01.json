@@ -1,0 +1,31 @@
+{
+  "action": "link",
+  "actor": {
+    "id": "claude-code",
+    "kind": "agent",
+    "name": null,
+    "on_behalf_of": "divyam@campx.in"
+  },
+  "changes": [
+    {
+      "after_revision": null,
+      "after_status": null,
+      "before_revision": null,
+      "before_status": null,
+      "change": "created",
+      "kind": "edge",
+      "record_id": "edge_5a76c56b1a42ad8f767b09fd37ee591c"
+    }
+  ],
+  "decision_ids": [
+    "dec_d14f245573d34d00889603ffa76bd0c4",
+    "dec_e43c1e58854548b89e8b4b4a2fb722e7"
+  ],
+  "edge_ids": [
+    "edge_5a76c56b1a42ad8f767b09fd37ee591c"
+  ],
+  "event_id": "evt_a12aef8a99b54668bd40e316fbe60a01",
+  "note": "FastMCP sets the floor",
+  "schema_version": "1.0",
+  "timestamp": "2026-11-21T20:47:31.424606Z"
+}

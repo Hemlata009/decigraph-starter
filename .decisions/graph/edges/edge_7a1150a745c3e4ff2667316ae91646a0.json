@@ -1,0 +1,10 @@
+{
+  "created_at": "2026-11-21T20:47:30.997768Z",
+  "created_by": "agent:claude-code",
+  "edge_id": "edge_7a1150a745c3e4ff2667316ae91646a0",
+  "note": "the service reads and writes those files",
+  "relation": "depends_on",
+  "schema_version": "1.0",
+  "source_id": "dec_da307b6a9e134d0b86161297a62d9d2a",
+  "target_id": "dec_20bbbbd6457043f1bebf0c10ac455d27"
+}
