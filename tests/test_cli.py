@@ -171,7 +171,7 @@ def test_exports_and_graph(cli, tmp_path):
     target = tmp_path / "out" / "graph.html"
     cli("export", "html", "-o", str(target))
     assert "Use PostgreSQL" in target.read_text(encoding="utf-8")
-    cli("graph", "--no-open")
+    cli("graph", "--no-open", "--history")
     assert (cli.repo / ".decisions" / "graph" / "index" / "graph.html").exists()
     assert "!! .decisions/graph/" in git(cli.repo, "status", "--porcelain", "--ignored")     # ignored by .decisions/.gitignore
 

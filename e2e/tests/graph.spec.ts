@@ -75,12 +75,12 @@ test('filtering dims what does not match and the list view agrees', async ({ pag
   await page.locator('#filters button', { hasText: 'Accepted' }).click();
   await expect(page.locator('.node:not(.dim)')).toHaveCount(3);
   await expect(page.locator('#filters button', { hasText: 'Accepted' })).toHaveAttribute('aria-pressed', 'false');
-  await page.getByRole('button', { name: 'List view' }).click();
+  await page.getByRole('button', { name: 'List', exact: true }).click();
   await expect(page.locator('#table tbody tr')).toHaveCount(3);
   await expect(page.locator('#table')).toContainText('Offer GraphQL next to REST');
   await page.locator('#table tbody tr', { hasText: 'Keep carts in DynamoDB' }).click();
   await expect(page.locator('#panel')).toContainText('A second database to run is not worth it for carts');
-  await page.getByRole('button', { name: 'Graph view' }).click();
+  await page.getByRole('button', { name: 'Graph', exact: true }).click();
   await expect(page.locator('#stage')).toBeVisible();
 });
 
@@ -120,4 +120,65 @@ test('an empty repository explains what to do', async ({ page }) => {
   await expect(page.locator('#empty')).toContainText('No decisions recorded yet');
   await expect(page.locator('#panel')).toContainText('Nothing recorded yet');
   expect(problems).toEqual([]);
+});
+
+test('history view lists every change newest first with one rail per decision', async ({ page }) => {
+  const problems = await open(page, 'main');
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'History', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  const rows = page.locator('#history tbody tr');
+  const total = await rows.count();
+  expect(total).toBeGreaterThan(12);
+  const times = await rows.locator('td:nth-child(3)').allTextContents();
+  expect(times).toEqual([...times].sort().reverse());
+  const first = rows.last();
+  await expect(first).toContainText('Proposed');
+  await expect(first).toContainText('Store orders in SQLite');
+  await expect(first).toContainText('Asha Rao');
+  await expect(rows.filter({ hasText: 'Replaced' })).toContainText(/Superseded\s*Store orders in SQLite.*→\s+Use PostgreSQL for orders and payments/);
+  await expect(rows.filter({ hasText: 'Replaced' }).locator('.head')).toHaveText([/Superseded/]);
+  await expect(rows.locator('.head', { hasText: 'unconfirmed' })).toHaveCount(1);
+  // Every row has its dot on the row's own line, and every decision has one head label.
+  await expect(page.locator('#history .head')).toHaveCount(8);
+  const geometry = await page.evaluate(() => {
+    const centre = (e: Element) => { const b = e.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; };
+    return { rows: [...document.querySelectorAll('#history tbody tr')].map((r) => centre(r)[1]),
+      dots: [...document.querySelectorAll('#rails circle')].map(centre),
+      rail: document.querySelector('#rails')!.getBoundingClientRect().right,
+      text: Math.min(...[...document.querySelectorAll('#history td.what')].map((c) => c.getBoundingClientRect().left)) };
+  });
+  expect(geometry.dots.length).toBeGreaterThanOrEqual(total);
+  for (const [x, y] of geometry.dots) {
+    expect(geometry.rows.some((row) => Math.abs(row - y) < 1.5), 'dot at ' + y + ' sits on a row').toBe(true);
+    expect(x).toBeLessThan(geometry.text);
+  }
+  expect(geometry.rail).toBeLessThanOrEqual(geometry.text + 1);
+  await page.screenshot({ path: path.join(shots, 'history-light.png') });
+
+  await rows.filter({ hasText: 'Replaced' }).click();
+  await expect(page.locator('#panel h2')).toHaveText('Use PostgreSQL for orders and payments');
+  await expect(page.locator('#history tr.selected').first()).toBeVisible();
+  expect(await page.locator('#history tr.selected').count()).toBeLessThan(total);
+  await expect(page.locator('#rails .rail.hot').first()).toBeAttached();
+  await page.screenshot({ path: path.join(shots, 'history-selected.png') });
+
+  await page.getByLabel('Filter decisions').fill('graphql');
+  await expect(page.locator('#history tbody tr')).toHaveText([/Comment/, /Linked.*Offer GraphQL next to REST/, /Proposed/]);
+  await page.getByLabel('Filter decisions').fill('zzzz');
+  await expect(page.locator('#no-history')).toHaveText('Nothing matches the filter.');
+  expect(problems).toEqual([]);
+});
+
+test('history view opens directly from the address and works in the dark and when empty', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.goto(page_url('branch') + '#view=history');
+  await expect(page.locator('#history tbody tr').first()).toBeVisible();
+  await expect(page.locator('#stage')).toBeHidden();
+  await expect(page.locator('#history tbody tr').first()).toContainText(/Carts live in Redis\s+conflicts with.*Redis is a cache only/);
+  await page.locator('#history tbody tr').first().focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#history tr.selected').first()).toBeVisible();
+  await page.screenshot({ path: path.join(shots, 'history-dark.png') });
+  await page.goto(page_url('empty') + '#view=history');
+  await expect(page.locator('#no-history')).toHaveText('No history yet.');
 });

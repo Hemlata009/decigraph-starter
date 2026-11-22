@@ -86,6 +86,28 @@ th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--bor
 th { color: var(--text-secondary); font-weight: 600; position: sticky; top: 0; background: var(--surface-1); }
 tbody tr { cursor: pointer; }
 tbody tr:hover { background: var(--surface-2); }
+#views { display: inline-flex; }
+#views button { border-radius: 0; margin-left: -1px; opacity: 1; background: transparent; color: var(--text-secondary); }
+#views button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+#views button:last-child { border-radius: 0 6px 6px 0; }
+#views button[aria-pressed="true"] { background: var(--surface-2); color: var(--text-primary); font-weight: 600; }
+#history { flex: 1; overflow: auto; display: none; position: relative; min-width: 0; }
+#history table { width: auto; min-width: 100%; }
+#history th, #history td { white-space: nowrap; padding: 0 10px; height: 30px; vertical-align: middle; }
+#history td.what { max-width: 0; min-width: 360px; width: 100%; overflow: hidden; text-overflow: ellipsis; }
+#history tr.selected { background: var(--surface-2); box-shadow: inset 3px 0 0 var(--focus); }
+#history tr.dim td { opacity: .5; }
+#history tr:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+#rails { position: absolute; left: 0; top: 0; width: auto; height: auto; cursor: default; pointer-events: none; }
+#rails .rail { fill: none; stroke-width: 2; stroke-linecap: round; }
+#rails .rail.hot { stroke-width: 4; }
+#rails .join { fill: none; stroke: var(--text-muted); stroke-width: 1.5; }
+#rails circle { stroke: var(--surface-1); stroke-width: 1.5; }
+.verb { display: inline-block; min-width: 86px; color: var(--text-secondary); }
+.head { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border); border-radius: 10px;
+  padding: 0 7px; margin-right: 6px; font-size: 11px; color: var(--text-secondary); line-height: 17px; }
+.note { color: var(--text-muted); margin-left: 8px; }
+#no-history { padding: 30px; color: var(--text-secondary); text-align: center; }
 #empty { position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
   color: var(--text-secondary); text-align: center; padding: 20px; }
 </style>
@@ -97,7 +119,7 @@ tbody tr:hover { background: var(--surface-2); }
   <span id="filters" role="group" aria-label="Show statuses"></span>
   <span class="spacer"></span>
   <button id="problems" hidden></button>
-  <button id="view" aria-pressed="true">List view</button>
+  <span id="views" role="group" aria-label="View"><button data-view="graph" aria-pressed="true">Graph</button><button data-view="history" aria-pressed="false">History</button><button data-view="table" aria-pressed="false">List</button></span>
 </header>
 <main>
   <div id="stage">
@@ -113,6 +135,7 @@ tbody tr:hover { background: var(--surface-2); }
     <div id="legend" aria-label="Legend"></div>
     <div id="zoom"><button id="zoom-out" aria-label="Zoom out">−</button><button id="zoom-fit">Fit</button><button id="zoom-in" aria-label="Zoom in">+</button></div>
   </div>
+  <div id="history" aria-label="History of decisions, newest first"></div>
   <div id="table"></div>
   <aside id="panel" aria-live="polite"></aside>
 </main>
@@ -169,7 +192,7 @@ tbody tr:hover { background: var(--surface-2); }
     if (nodes.some(function (n) { return !n.placed; })) layout();
     $("heading").textContent = (data.repository ? data.repository + " — " : "") + "decision graph";
     if (state.selected && !byId[state.selected]) state.selected = null;
-    buildFilters(); buildLegend(); render(); fit(); renderPanel(); renderTable();
+    buildFilters(); buildLegend(); render(); fit(); renderPanel(); renderTable(); renderHistory();
   }
 
   function layout() {
@@ -324,7 +347,7 @@ tbody tr:hover { background: var(--surface-2); }
   }
   function hideTip() { $("tooltip").style.display = "none"; }
 
-  function select(id) { hideTip(); state.selected = id; render(); renderPanel(); renderTable(); post({ type: "select", id: id }); }
+  function select(id) { hideTip(); state.selected = id; render(); renderPanel(); renderTable(); renderHistory(); post({ type: "select", id: id }); }
 
   function section(panel, title, content) { if (content) { panel.appendChild(el("h3", { text: title })); panel.appendChild(content); } }
   function list(items, cls) { return items.length ? el("ul", cls ? { "class": cls } : {}, items) : null; }
@@ -398,6 +421,108 @@ tbody tr:hover { background: var(--surface-2); }
     host.appendChild(el("table", {}, [el("thead", {}, [el("tr", {}, ["Status", "Decision", "By", "Date", "Governs"].map(function (h) { return el("th", { text: h }); }))]), body]));
   }
 
+  var VERB = { propose: "Proposed", approve: "Approved", accept: "Accepted", reject: "Rejected", deprecate: "Deprecated", supersede: "Replaced",
+    amend: "Amended", comment: "Comment", link: "Linked", unlink: "Unlinked", implement: "Implemented", confirm: "Confirmed" };
+  var LANE = 12, RAIL_LEFT = 14;
+
+  // One row per journal entry, newest first; each decision keeps one rail from its first entry to its last.
+  function timeline() {
+    var seen = {}, events = [];
+    nodes.forEach(function (n) { (n.d.history || []).forEach(function (h) { if (!seen[h.event_id]) { seen[h.event_id] = true; events.push(h); } }); });
+    events.sort(function (a, b) { return a.at < b.at ? -1 : a.at > b.at ? 1 : a.event_id < b.event_id ? -1 : 1; });
+    var rows = [], last = {};
+    events.forEach(function (h) {
+      var ids = (h.decision_ids || []).filter(function (id) { return byId[id] && matches(byId[id]); });
+      if (!ids.length) return;
+      ids.forEach(function (id) { last[id] = rows.length; });
+      rows.push({ event: h, ids: ids, lanes: {}, status: {} });
+    });
+    var lane = {}, status = {}, used = [], width = 0;
+    rows.forEach(function (row, index) {
+      row.ids.forEach(function (id) {
+        if (lane[id] === undefined) { var free = 0; while (used[free]) free++; used[free] = true; lane[id] = free; width = Math.max(width, free + 1); }
+        (row.event.changes || []).forEach(function (c) { if (c.record_id === id && c.after_status) status[id] = c.after_status; });
+        row.lanes[id] = lane[id]; row.status[id] = status[id] || byId[id].d.status;
+      });
+      row.ids.forEach(function (id) { if (last[id] === index) { used[lane[id]] = false; row.head = row.head || []; row.head.push(id); } });
+    });
+    return { rows: rows.reverse(), width: width };
+  }
+
+  function describe(row) {
+    var h = row.event, title = function (id) { return { id: id, text: byId[id].d.title }; };
+    if (h.action === "supersede" && row.ids.length === 2) {
+      var old = row.status[row.ids[0]] === "superseded" ? 0 : 1;
+      return { id: row.ids[1 - old], parts: [title(row.ids[old]), { text: "→" }, title(row.ids[1 - old])] };
+    }
+    var edge = (data.edges || []).filter(function (e) { return (h.edge_ids || []).indexOf(e.id) >= 0 && row.lanes[e.source] !== undefined && row.lanes[e.target] !== undefined; })[0];
+    if (h.action === "link" && edge) return { id: edge.source, parts: [title(edge.source), { text: RELATION[edge.relation] }, title(edge.target)] };
+    var parts = [];
+    row.ids.forEach(function (id, index) { if (index) parts.push({ text: "·" }); parts.push(title(id)); });
+    return { id: row.ids[0], parts: parts };
+  }
+
+  function renderHistory() {
+    var host = $("history");
+    if (state.view !== "history") return;
+    host.textContent = "";
+    var line = timeline();
+    if (!line.rows.length) { host.appendChild(el("div", { id: "no-history", text: nodes.length ? "Nothing matches the filter." : "No history yet." })); return; }
+    var railWidth = RAIL_LEFT * 2 + (line.width - 1) * LANE;
+    var body = el("tbody", {}, line.rows.map(function (row) {
+      var h = row.event, about = describe(row), involved = row.ids.indexOf(state.selected) >= 0;
+      var what = el("td", { "class": "what" }, [el("span", { "class": "verb", text: VERB[h.action] || h.action })]);
+      about.parts.forEach(function (part) {
+        if (!part.id) { what.appendChild(el("span", { "class": "muted", text: " " + part.text + " " })); return; }
+        if ((row.head || []).indexOf(part.id) >= 0) {
+          var d = byId[part.id].d, look = STATUS[d.status] || STATUS.proposed;
+          what.appendChild(el("span", { "class": "head" }, [el("span", { "class": "dot", style: "background:" + look.color }),
+            look.icon + " " + look.label + (d.needs_human_confirmation ? ", unconfirmed" : "")]));
+        }
+        what.appendChild(el("strong", { text: part.text }));
+      });
+      if (h.note) what.appendChild(el("span", { "class": "note", text: h.note }));
+      what.setAttribute("title", about.parts.map(function (part) { return part.text; }).join(" ") + (h.note ? " — " + h.note : ""));
+      var tr = el("tr", { tabindex: "0", "data-event": h.event_id, "class": state.selected ? (involved ? "selected" : "dim") : "",
+        onclick: function () { select(involved && state.selected === about.id ? null : about.id); } }, [
+        el("td", { style: "min-width:" + railWidth + "px" }), what,
+        el("td", { text: String(h.at).slice(0, 16).replace("T", " ") }),
+        el("td", { text: h.actor_name || who(h.actor), title: h.actor_kind === "agent" && h.on_behalf_of ? "Acting for " + h.on_behalf_of : "" })]);
+      tr.addEventListener("keydown", function (event) { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); tr.click(); } });
+      row.tr = tr;
+      return tr;
+    }));
+    host.appendChild(el("table", {}, [el("thead", {}, [el("tr", {}, ["Graph", "What happened", "When", "Who"].map(function (t) { return el("th", { text: t }); }))]), body]));
+    var table = host.firstChild, rails = svg("svg", { id: "rails", width: railWidth, height: table.offsetHeight, "aria-hidden": "true" });
+    var color = function (status) { return (STATUS[status] || STATUS.proposed).color; };
+    var x = function (lane) { return RAIL_LEFT + lane * LANE; };
+    var below = {}, dots = [];
+    line.rows.slice().reverse().forEach(function (row) {
+      var y = row.tr.offsetTop + row.tr.offsetHeight / 2, xs = row.ids.map(function (id) { return x(row.lanes[id]); });
+      if (xs.length > 1) rails.appendChild(svg("path", { "class": "join", d: "M" + Math.min.apply(null, xs) + "," + y + " L" + Math.max.apply(null, xs) + "," + y }));
+      row.ids.forEach(function (id) {
+        var cx = x(row.lanes[id]), earlier = below[id];
+        if (earlier) rails.appendChild(svg("path", { "class": "rail" + (id === state.selected ? " hot" : ""), "data-decision": id,
+          stroke: color(earlier.status), d: "M" + cx + "," + earlier.y + " L" + cx + "," + y }));
+        below[id] = { y: y, status: row.status[id] };
+        dots.push(svg("circle", { cx: cx, cy: y, r: id === state.selected ? 5 : 4, fill: color(row.status[id]), "data-decision": id }));
+      });
+    });
+    dots.forEach(function (dot) { rails.appendChild(dot); });
+    host.appendChild(rails);
+  }
+
+  function setView(view) {
+    state.view = ["graph", "history", "table"].indexOf(view) >= 0 ? view : "graph";
+    $("stage").style.display = state.view === "graph" ? "" : "none";
+    $("table").style.display = state.view === "table" ? "block" : "none";
+    $("history").style.display = state.view === "history" ? "block" : "none";
+    Array.prototype.forEach.call($("views").children, function (button) { button.setAttribute("aria-pressed", String(button.getAttribute("data-view") === state.view)); });
+    if (state.view === "graph") fit();
+    renderHistory();
+    post({ type: "view", view: state.view });
+  }
+
   function buildFilters() {
     var host = $("filters"); host.textContent = "";
     Object.keys(STATUS).forEach(function (status) {
@@ -405,13 +530,13 @@ tbody tr:hover { background: var(--surface-2); }
       if (!count) return;
       var button = el("button", { "class": "chip", "aria-pressed": String(!state.hidden[status]), "data-status": status },
         [el("span", { "class": "dot", style: "background:" + STATUS[status].color }), STATUS[status].icon + " " + STATUS[status].label + " " + count]);
-      button.addEventListener("click", function () { state.hidden[status] = !state.hidden[status]; buildFilters(); render(); renderTable(); });
+      button.addEventListener("click", function () { state.hidden[status] = !state.hidden[status]; buildFilters(); render(); renderTable(); renderHistory(); });
       host.appendChild(button);
     });
     var issues = data.issues || [], problems = $("problems");
     problems.hidden = !issues.length;
     problems.textContent = issues.length + " thing" + (issues.length === 1 ? "" : "s") + " to check";
-    problems.onclick = function () { state.selected = null; render(); renderPanel(); };
+    problems.onclick = function () { state.selected = null; render(); renderPanel(); renderHistory(); };
   }
 
   function buildLegend() {
@@ -426,14 +551,8 @@ tbody tr:hover { background: var(--surface-2); }
     });
   }
 
-  $("search").addEventListener("input", function (event) { state.query = event.target.value; render(); renderTable(); });
-  $("view").addEventListener("click", function () {
-    state.view = state.view === "graph" ? "table" : "graph";
-    $("stage").style.display = state.view === "graph" ? "" : "none";
-    $("table").style.display = state.view === "graph" ? "none" : "block";
-    $("view").textContent = state.view === "graph" ? "List view" : "Graph view";
-    if (state.view === "graph") fit();
-  });
+  $("search").addEventListener("input", function (event) { state.query = event.target.value; render(); renderTable(); renderHistory(); });
+  Array.prototype.forEach.call($("views").children, function (button) { button.addEventListener("click", function () { setView(button.getAttribute("data-view")); }); });
   $("zoom-in").addEventListener("click", function () { zoom(1.25); });
   $("zoom-out").addEventListener("click", function () { zoom(0.8); });
   $("zoom-fit").addEventListener("click", fit);
@@ -447,14 +566,17 @@ tbody tr:hover { background: var(--surface-2); }
   window.addEventListener("message", function (event) {
     var message = event.data || {};
     if (message.type === "data") load(message.payload);
-    if (message.type === "select" && byId[message.id]) { state.selected = message.id; render(); renderPanel(); }
+    if (message.type === "select" && byId[message.id]) { state.selected = message.id; render(); renderPanel(); renderTable(); renderHistory(); }
+    if (message.type === "view") setView(message.view);
   });
   if (vscode) {
     var sync = function () { document.documentElement.setAttribute("data-theme", document.body.classList.contains("vscode-light") ? "light" : "dark"); };
     sync(); new MutationObserver(sync).observe(document.body, { attributes: true, attributeFilter: ["class"] });
   }
-  window.decigraph = { load: load, select: select, state: state };
+  window.decigraph = { load: load, select: select, setView: setView, state: state };
   load(window.DECIGRAPH_DATA);
+  if (location.hash === "#view=history") setView("history");
+  window.addEventListener("resize", renderHistory);
   if (vscode) post({ type: "ready" });
 })();
 </script>

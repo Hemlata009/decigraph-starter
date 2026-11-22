@@ -2,7 +2,7 @@
   "name": "decigraph",
   "displayName": "DeciGraph",
   "description": "See the decisions behind every line of code, browse the decision graph, and approve decisions without leaving the editor.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "decigraph",
   "license": "MIT",
   "repository": {
@@ -33,6 +33,12 @@
         "title": "Show Decision Graph",
         "category": "DeciGraph",
         "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "decigraph.showHistory",
+        "title": "Show Decision History",
+        "category": "DeciGraph",
+        "icon": "$(git-commit)"
       },
       {
         "command": "decigraph.whyLine",
@@ -119,9 +125,14 @@
           "group": "navigation@1"
         },
         {
-          "command": "decigraph.propose",
+          "command": "decigraph.showHistory",
           "when": "view == decigraph.decisions",
           "group": "navigation@2"
+        },
+        {
+          "command": "decigraph.propose",
+          "when": "view == decigraph.decisions",
+          "group": "navigation@2.5"
         },
         {
           "command": "decigraph.refresh",

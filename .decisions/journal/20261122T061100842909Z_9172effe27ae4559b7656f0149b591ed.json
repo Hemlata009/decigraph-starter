@@ -1,0 +1,28 @@
+{
+  "action": "propose",
+  "actor": {
+    "id": "claude-code",
+    "kind": "agent",
+    "name": null,
+    "on_behalf_of": "divyam@campx.in"
+  },
+  "changes": [
+    {
+      "after_revision": 1,
+      "after_status": "proposed",
+      "before_revision": null,
+      "before_status": null,
+      "change": "created",
+      "kind": "decision",
+      "record_id": "dec_9d2763db2f0c44b7896ff25e21511f9a"
+    }
+  ],
+  "decision_ids": [
+    "dec_9d2763db2f0c44b7896ff25e21511f9a"
+  ],
+  "edge_ids": [],
+  "event_id": "evt_9172effe27ae4559b7656f0149b591ed",
+  "note": "",
+  "schema_version": "1.0",
+  "timestamp": "2026-11-22T06:11:00.842909Z"
+}

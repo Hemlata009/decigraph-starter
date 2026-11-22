@@ -105,7 +105,7 @@ allow_self_approval: true   # may people approve their own proposals?
 | `status` | What needs your attention |
 | `validate` | Check the graph: loops, dangling links, overdue reviews, missing paths |
 | `review --base main` | What the pull-request check would report |
-| `graph` | Open the decision graph in a browser |
+| `graph` | Open the decision graph in a browser; `--history` opens the change-by-change history view |
 | `export madr\|json\|html` | Export as MADR files, JSON or a standalone HTML page |
 | `mcp` | Run the MCP server |
 
@@ -154,6 +154,7 @@ code --install-extension decigraph.vsix
 | "N decisions govern this file" | Top of each file |
 | Decisions grouped by what needs you first, with Accept, Reject and Confirm | Decisions view in the activity bar |
 | Decision graph with people and history | **DeciGraph: Show Decision Graph** |
+| History of every change, one rail per decision, like a commit graph | **DeciGraph: Show Decision History** |
 
 The extension calls the `decigraph` command line. If it is not on your PATH, set **DeciGraph: Command** in Settings.
 

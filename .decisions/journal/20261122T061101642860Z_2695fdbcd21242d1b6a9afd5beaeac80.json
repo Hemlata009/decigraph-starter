@@ -1,0 +1,28 @@
+{
+  "action": "accept",
+  "actor": {
+    "id": "claude-code",
+    "kind": "agent",
+    "name": null,
+    "on_behalf_of": "divyam@campx.in"
+  },
+  "changes": [
+    {
+      "after_revision": 2,
+      "after_status": "accepted",
+      "before_revision": 1,
+      "before_status": "proposed",
+      "change": "updated",
+      "kind": "decision",
+      "record_id": "dec_9d2763db2f0c44b7896ff25e21511f9a"
+    }
+  ],
+  "decision_ids": [
+    "dec_9d2763db2f0c44b7896ff25e21511f9a"
+  ],
+  "edge_ids": [],
+  "event_id": "evt_2695fdbcd21242d1b6a9afd5beaeac80",
+  "note": "Requested by the owner on 2026-11-22: a Git Graph style view for decisions",
+  "schema_version": "1.0",
+  "timestamp": "2026-11-22T06:11:01.642860Z"
+}

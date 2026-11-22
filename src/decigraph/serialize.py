@@ -54,6 +54,7 @@ def event(item: JournalEvent) -> dict[str, Any]:
         "on_behalf_of": item.actor.on_behalf_of,
         "note": item.note,
         "decision_ids": list(item.decision_ids),
+        "edge_ids": list(item.edge_ids),
         "changes": [change.model_dump(mode="json") for change in item.changes],
     }
 

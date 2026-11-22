@@ -160,6 +160,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
   // ------------------------------------------------------------------ graph panel
   let panel: vscode.WebviewPanel | undefined;
   let pendingSelection: string | undefined;
+  let pendingView: string | undefined;
   const graphMessages: unknown[] = [];
 
   async function sendGraphData(): Promise<void> {
@@ -168,13 +169,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
       const payload = await cli.run<unknown>(['export', 'json']);
       await panel.webview.postMessage({ type: 'data', payload });
       if (pendingSelection) { await panel.webview.postMessage({ type: 'select', id: pendingSelection }); pendingSelection = undefined; }
+      if (pendingView) { await panel.webview.postMessage({ type: 'view', view: pendingView }); pendingView = undefined; }
     } catch (error) { report(error, true); }
   }
 
-  function showGraph(select?: string): void {
+  function showGraph(select?: string, view?: string): void {
     pendingSelection = select;
+    pendingView = view;
     if (panel) {
       panel.reveal();
+      if (view) { void panel.webview.postMessage({ type: 'view', view }); pendingView = undefined; }
       if (select) { void panel.webview.postMessage({ type: 'select', id: select }); pendingSelection = undefined; }
       return;
     }
@@ -278,7 +282,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
     context.subscriptions.push(vscode.commands.registerCommand(name, handler));
 
   register('decigraph.refresh', () => refresh());
-  register('decigraph.showGraph', () => showGraph());
+  register('decigraph.showGraph', () => showGraph(undefined, 'graph'));
+  register('decigraph.showHistory', () => showGraph(undefined, 'history'));
   register('decigraph.showDecision', (argument: unknown) => showGraph(idOf(argument)));
   register('decigraph.openRecord', async (argument: unknown) => {
     const id = idOf(argument);

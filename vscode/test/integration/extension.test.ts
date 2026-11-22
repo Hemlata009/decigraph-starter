@@ -79,6 +79,14 @@ describe('DeciGraph extension', () => {
     assert.equal(api.graphOpen(), true);
   });
 
+  it('switches the same panel to the history view and back', async () => {
+    const lastView = () => api.graphMessages().filter((message: any) => message.type === 'view').map((message: any) => message.view).pop();
+    await vscode.commands.executeCommand('decigraph.showHistory');
+    await until(lastView, (view) => view === 'history', 'the history view');
+    await vscode.commands.executeCommand('decigraph.showGraph');
+    await until(lastView, (view) => view === 'graph', 'the graph view');
+  });
+
   it('confirms an agent decision as the person, and the views follow', async () => {
     const retry = api.groups()[1].items[0];
     assert.equal(await vscode.commands.executeCommand('decigraph.confirm', retry.id), true);

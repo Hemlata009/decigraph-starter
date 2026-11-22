@@ -9,6 +9,7 @@ See the decisions behind the code you are reading, and approve decisions without
 | "N decisions govern this file" | Top of each file |
 | Decisions grouped by what needs you first, with Accept / Reject / Confirm buttons | Decisions view in the activity bar |
 | The decision graph, with people and history | Command: **DeciGraph: Show Decision Graph** |
+| Every change to every decision, newest first, with one coloured rail per decision (like a commit graph) | Command: **DeciGraph: Show Decision History**, or the History tab of the graph |
 | Propose a decision for the current file | Command: **DeciGraph: Propose a Decision…** |
 
 ## Requirements

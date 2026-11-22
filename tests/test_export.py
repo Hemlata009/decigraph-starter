@@ -41,6 +41,7 @@ def test_graph_payload_has_nodes_links_people_and_history(tmp_path):
     assert [n["title"] for n in data["nodes"]] == ["Use MySQL", "Use PostgreSQL for orders"]
     node = data["nodes"][1]
     assert [e["action"] for e in node["history"]] == ["supersede", "comment"]
+    assert node["history"][0]["edge_ids"] == [data["edges"][0]["id"]]          # the history view names the link a row made
     assert {p["name"]: p["roles"] for p in node["people"]} == {"Asha Rao": ["decider"], "Ben Okoro": ["commenter"]}
     assert data["edges"] == [{"id": data["edges"][0]["id"], "source": new.id, "target": old.id, "relation": "supersedes",
                               "directed": True, "note": "scaling", "created_by": "human:asha@example.com"}]

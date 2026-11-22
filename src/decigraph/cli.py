@@ -452,7 +452,7 @@ def cmd_graph(args: argparse.Namespace) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(export.to_html(service), encoding="utf-8", newline="\n")
     if not args.no_open:
-        webbrowser.open(out.resolve().as_uri())
+        webbrowser.open(out.resolve().as_uri() + ("#view=history" if args.history else ""))
     emit(args, {"file": str(out)}, f"Wrote {out}")
 
 
@@ -608,6 +608,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = add("graph", cmd_graph, "Open the decision graph in your browser")
     sub.add_argument("--out", "-o")
     sub.add_argument("--no-open", action="store_true")
+    sub.add_argument("--history", action="store_true", help="open on the history view: every change, newest first")
 
     sub = add("hook", cmd_hook, "Called by coding-agent hooks; not for direct use")
     sub.add_argument("event", choices=("session-start", "pre-edit"))
